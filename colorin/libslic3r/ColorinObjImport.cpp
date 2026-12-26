@@ -5,6 +5,7 @@
 #include "Exception.hpp"
 #include "TriangleMesh.hpp"
 #include "Format/OBJImageMap.hpp"
+#include "Format/ColorinAssimp.hpp"
 #include "ImageMap/VolumeData.hpp"
 
 #include <algorithm>
@@ -458,7 +459,10 @@ Model colorin_read_obj_with_color(const std::string&          input_file,
     Model           model;
     ColorinObjInfo  obj_info;
     std::string     message;
-    const bool loaded = colorin_load_obj(input_file.c_str(), &model, obj_info, message, nullptr, wrapped);
+    // Bambu Colorin: GLB/GLTF/FBX/DAE/PLY/3DS go through Snapmaker Orca FullSpectrum's Assimp reader, then the same colour import as OBJ.
+    const bool loaded = colorin_is_assimp_color_mesh_file(input_file) ?
+        colorin_load_assimp_color_mesh(input_file.c_str(), &model, obj_info, message, nullptr, wrapped) :
+        colorin_load_obj(input_file.c_str(), &model, obj_info, message, nullptr, wrapped);
     if (cancelled)
         return Model{};
     if (!loaded)
