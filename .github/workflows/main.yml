@@ -55,6 +55,11 @@ jobs:
           $t = $t.Replace('const auto& enc_opts = s_get_log_enc_opts();', 'LogEncOptions enc_opts = s_get_log_enc_opts(); enc_opts.enc_type = LogEncOptions::LOG_ENC_NONE;')
           $t = $t.Replace('set_log_path_and_level(log_dir, 3, enc_opts);', 'set_log_path_and_level(log_dir, 4, enc_opts);')
           if (-not $t.Contains('LOG_ENC_NONE;')) { throw "log patch failed" }
+          # Bambu Colorin: el programa escribe solo log_colorin.txt junto al .exe en cada arranque (sin .bat).
+          $inc = Get-Content "colorin-repo/colorin/colorin_autolog_inc.txt" -Raw
+          $sink = Get-Content "colorin-repo/colorin/colorin_autolog.txt" -Raw
+          $t = $inc + $t.Replace('set_log_path_and_level(log_dir, 4, enc_opts);', $sink.TrimEnd())
+          if (-not $t.Contains('colorin_sink')) { throw "auto log patch failed" }
           Set-Content -Path $f -Value $t -NoNewline -Encoding utf8
 
       - name: Cache deps
