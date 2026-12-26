@@ -1,0 +1,17 @@
+set_log_path_and_level(log_dir, 4, enc_opts);
+    {
+        // Bambu Colorin: same log, also written to log_colorin.txt next to the .exe.
+        namespace cl = boost::log;
+        const boost::filesystem::path colorin_log = boost::filesystem::path(wxStandardPaths::Get().GetExecutablePath().ToStdWstring()).parent_path() / "log_colorin.txt";
+        auto colorin_stream = boost::make_shared<std::ofstream>(colorin_log.wstring(), std::ios::out | std::ios::trunc);
+        if (colorin_stream->is_open()) {
+            auto colorin_backend = boost::make_shared<cl::sinks::text_ostream_backend>();
+            colorin_backend->add_stream(colorin_stream);
+            colorin_backend->auto_flush(true);
+            auto colorin_sink = boost::make_shared<cl::sinks::synchronous_sink<cl::sinks::text_ostream_backend>>(colorin_backend);
+            colorin_sink->set_formatter(cl::expressions::stream
+                << cl::expressions::format_date_time<boost::posix_time::ptime>("TimeStamp", "%Y-%m-%d %H:%M:%S.%f")
+                << " [" << cl::trivial::severity << "] " << cl::expressions::smessage);
+            cl::core::get()->add_sink(colorin_sink);
+        }
+    }
