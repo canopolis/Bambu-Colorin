@@ -99,6 +99,7 @@
 #include "libslic3r/ObjColorUtils.hpp"
 // Bambu Colorin (Orca FullSpectrum 0.9.18)
 #include "libslic3r/ColorinObjImport.hpp"
+#include "libslic3r/Format/ColorinAssimp.hpp"
 #include "ObjColorDialog.hpp"
 // For stl export
 #include "libslic3r/CSGMesh/ModelToCSGMesh.hpp"
@@ -12401,8 +12402,8 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
                             }
                             Slic3r::GUI::show_info(nullptr, msg, _L("Unclosed Shell Warning"));
                         });
-                }else if (boost::algorithm::iends_with(path.string(), ".obj")) {
-                    // Bambu Colorin: importacion de OBJ con color, igual que Snapmaker Orca FullSpectrum 0.9.18.
+                }else if (boost::algorithm::iends_with(path.string(), ".obj") || colorin_is_assimp_color_mesh_file(path.string())) {
+                    // Bambu Colorin: importacion de OBJ (y GLB/GLTF/FBX) con color, igual que Snapmaker Orca FullSpectrum 0.9.18.
                     bool colorin_cancel = false;
                     auto colorin_obj_color_fn = [&path](std::vector<RGBA>& input_colors, bool is_single_color, std::vector<unsigned char>& filament_ids,
                                                         unsigned char& first_extruder_id, ObjColorImportContext& import_context) {
