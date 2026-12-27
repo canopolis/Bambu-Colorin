@@ -43,6 +43,7 @@ public:
     void update_physical_states();
     // Bambu Colorin: Bambu shows the physical filaments itself; only the mixed part of this menu is used.
     void colorin_hide_physical_section();
+    void colorin_refresh_mixed_only(std::vector<MixedFilamentDefinition>& mixed_filaments);
     bool switch_to_tab(int index);
     wxPoint get_edit_btn_client_position(int index);
     void set_on_edit_physical(std::function<void(int)> cb)

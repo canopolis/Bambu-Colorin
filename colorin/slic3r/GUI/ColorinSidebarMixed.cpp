@@ -93,7 +93,7 @@ void colorin_mixed_sidebar_create(wxWindow* parent, wxSizer* sizer, const wxColo
 
 void colorin_mixed_sidebar_refresh()
 {
-    if (g_colorin_menu == nullptr)
+    if (g_colorin_menu == nullptr || wxGetApp().mainframe == nullptr || wxGetApp().plater() == nullptr)
         return;
     PresetBundle* preset_bundle = wxGetApp().preset_bundle;
     if (preset_bundle == nullptr)
@@ -103,7 +103,7 @@ void colorin_mixed_sidebar_refresh()
     if (const ConfigOptionStrings* color_opt = preset_bundle->project_config.option<ConfigOptionStrings>("filament_colour"))
         mixed_mgr.refresh_display_colors(color_opt->values);
     std::vector<MixedFilamentDefinition> mixed_filaments = mixed_mgr.mixed_filament_definitions(num_physical);
-    g_colorin_menu->on_filaments_change(num_physical, mixed_filaments);
+    g_colorin_menu->colorin_refresh_mixed_only(mixed_filaments);
     g_colorin_menu->colorin_hide_physical_section();
     if (wxWindow* parent = g_colorin_menu->GetParent())
         parent->Layout();

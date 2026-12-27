@@ -1488,3 +1488,10 @@ void SidebarFilamentMenu::colorin_hide_physical_section()
     Layout();
 }
 } // namespace Slic3r::GUI
+
+// Bambu Colorin: redraw only the mixed cards (Orca's physical cards use Orca's preset combo box, which crashes inside Bambu).
+void SidebarFilamentMenu::colorin_refresh_mixed_only(std::vector<MixedFilamentDefinition>& mixed_filaments)
+{
+    update_physical_filaments();
+    on_mixed_change(mixed_filaments);
+}
