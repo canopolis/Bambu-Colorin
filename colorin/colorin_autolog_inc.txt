@@ -1,3 +1,4 @@
+#include <boost/log/trivial.hpp>
 // Bambu Colorin: log_colorin.txt next to the .exe on every start (no .bat needed).
 #include <boost/log/core.hpp>
 #include <boost/log/sinks/sync_frontend.hpp>
