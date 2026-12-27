@@ -88,6 +88,17 @@ void colorin_mixed_sidebar_create(wxWindow* parent, wxSizer* sizer, const wxColo
     });
 
     g_colorin_menu->set_on_delete_mixed([](int index) { colorin_delete_mixed_filament(size_t(index)); });
+    // First fill once the main window exists (during start-up Bambu has no plater yet).
+    g_colorin_menu->Bind(wxEVT_IDLE, [](wxIdleEvent& e) {
+        e.Skip();
+        if (g_colorin_menu == nullptr || wxGetApp().mainframe == nullptr || wxGetApp().plater() == nullptr)
+            return;
+        static bool done = false;
+        if (done)
+            return;
+        done = true;
+        colorin_mixed_sidebar_refresh();
+    });
     colorin_mixed_sidebar_refresh();
 }
 
@@ -100,8 +111,21 @@ void colorin_mixed_sidebar_refresh()
         return;
     const size_t num_physical = preset_bundle->filament_presets.size();
     auto& mixed_mgr = preset_bundle->mixed_filaments;
+    std::vector<std::string> colors;
     if (const ConfigOptionStrings* color_opt = preset_bundle->project_config.option<ConfigOptionStrings>("filament_colour"))
-        mixed_mgr.refresh_display_colors(color_opt->values);
+        colors = color_opt->values;
+    // Orca builds the auto combinations (1+2, 1+3, ...) from the physical colours, then reloads the user's own entries.
+    static std::vector<std::string> s_last_colors;
+    if (colors != s_last_colors || mixed_mgr.mixed_filament_definitions(num_physical).empty()) {
+        s_last_colors = colors;
+        std::string custom;
+        if (const ConfigOptionString* opt = preset_bundle->project_config.option<ConfigOptionString>("mixed_filament_definitions"))
+            custom = opt->value;
+        mixed_mgr.auto_generate(colors);
+        mixed_mgr.clear_custom_entries();
+        mixed_mgr.load_custom_entries(custom, colors);
+    }
+    mixed_mgr.refresh_display_colors(colors);
     std::vector<MixedFilamentDefinition> mixed_filaments = mixed_mgr.mixed_filament_definitions(num_physical);
     g_colorin_menu->colorin_refresh_mixed_only(mixed_filaments);
     g_colorin_menu->colorin_hide_physical_section();
