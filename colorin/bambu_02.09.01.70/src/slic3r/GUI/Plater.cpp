@@ -100,6 +100,7 @@
 // Bambu Colorin (Orca FullSpectrum 0.9.18)
 #include "libslic3r/ColorinObjImport.hpp"
 #include "libslic3r/Format/ColorinAssimp.hpp"
+#include "ColorinSidebarMixed.hpp"
 #include "ObjColorDialog.hpp"
 // For stl export
 #include "libslic3r/CSGMesh/ModelToCSGMesh.hpp"
@@ -4445,6 +4446,8 @@ Sidebar::Sidebar(Plater *parent)
     p->m_filament_area_wrapper->SetSizer(wrapper_sizer);
     p->m_filament_area_wrapper->Layout();
     scrolled_sizer->Add(p->m_filament_area_wrapper, 0, wxEXPAND, 0);
+    // Bambu Colorin: Snapmaker Orca FullSpectrum mixed-filament table below the filaments.
+    colorin_mixed_sidebar_create(p->scrolled, scrolled_sizer, title_bg);
     // ---- End filament area ----
     }
 
@@ -6409,6 +6412,7 @@ void Sidebar::on_filament_count_change(size_t num_filaments)
     update_ui_from_settings();
     dynamic_filament_list.update();
     update_mixed_filament_list();
+    colorin_mixed_sidebar_refresh(); // Bambu Colorin
 }
 
 void Sidebar::on_filaments_delete(size_t filament_id)
@@ -12423,6 +12427,7 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
                         is_user_cancel = true;
                         throw Slic3r::RuntimeError("Bambu Colorin: import cancelled");
                     }
+                    colorin_mixed_sidebar_refresh();
                 }else {
                     if (boost::algorithm::iends_with(path.string(), ".obj")) {
                         is_xxx = GUI::wxGetApp().app_config->get_bool("gamma_correct_in_import_obj");
