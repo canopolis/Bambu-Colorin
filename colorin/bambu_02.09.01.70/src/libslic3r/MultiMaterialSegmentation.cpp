@@ -2294,9 +2294,8 @@ static float adaptive_perimeter_shell_width(const PrintObject &print_object)
         const PrintRegionConfig &region_config = region.config();
         const size_t extruder_idx = size_t(std::max(1, region_config.wall_filament.value) - 1);
         const double nozzle_diameter = print_config.nozzle_diameter.get_at(extruder_idx);
-        double outer_width = region_config.get_abs_value("outer_wall_line_width", nozzle_diameter);
-        if (outer_width <= 0.)
-            outer_width = region_config.get_abs_value("line_width", nozzle_diameter);
+        // Bambu Colorin: in Bambu Studio line widths are plain mm values (coFloat), not FloatOrPercent.
+        double outer_width = region_config.outer_wall_line_width.value;
         if (outer_width <= 0.)
             outer_width = nozzle_diameter;
         double carrier_width = outer_width;
@@ -2308,9 +2307,7 @@ static float adaptive_perimeter_shell_width(const PrintObject &print_object)
         } else if (use_xy_perimeter_modulation) {
             carrier_width = std::max(carrier_width, print_config.image_map_perimeter_printable_width.value);
         }
-        double inner_width = region_config.get_abs_value("inner_wall_line_width", nozzle_diameter);
-        if (inner_width <= 0.)
-            inner_width = region_config.get_abs_value("line_width", nozzle_diameter);
+        double inner_width = region_config.inner_wall_line_width.value;
         if (inner_width <= 0.)
             inner_width = nozzle_diameter;
 
