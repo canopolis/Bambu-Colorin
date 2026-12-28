@@ -8078,7 +8078,9 @@ void Sidebar::update_mixed_filament_list(bool reload_3d)
     const bool   total_at_limit  = total_filaments >= MAX_FILAMENT_COUNT;
     const bool   phys_at_limit   = num_physical >= MAX_PHYSICAL_FILAMENT_COUNT || total_at_limit;
     const bool   mixed_at_limit  = mixed_indices.size() >= MAX_MIXED_FILAMENT_COUNT || total_at_limit;
-    p->m_btn_add_mixed_filament->Show(can_mix && !has_mixed && !mixed_at_limit);
+    // Bambu Colorin: mixed filaments come from the Orca FullSpectrum table; Bambu's own mixer stays hidden.
+    (void)can_mix; (void)mixed_at_limit;
+    p->m_btn_add_mixed_filament->Show(false);
     p->m_panel_mixed_title->Show(has_mixed);
     p->m_mixed_scroll_area->Show(has_mixed);
     p->m_panel_mixed_content->Show(has_mixed);
