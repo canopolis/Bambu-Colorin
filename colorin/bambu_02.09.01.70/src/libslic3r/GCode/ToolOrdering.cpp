@@ -135,6 +135,16 @@ bool check_filament_printable_after_group(const std::vector<unsigned int> &used_
     return true;
 }
 
+// Bambu Colorin (Orca FullSpectrum 0.9.18): physical filament a (possibly mixed) 1-based id uses on the first layer.
+static int colorin_physical_filament_on_first_layer(const Print &print, int filament_id)
+{
+    const size_t num_physical = print.config().filament_diameter.size();
+    if (filament_id <= int(num_physical))
+        return filament_id;
+    const unsigned int physical = print.mixed_filament_manager().resolve(unsigned(filament_id), num_physical, 0, 0.f, 0.f);
+    return physical >= 1 && physical <= num_physical ? int(physical) : 1;
+}
+
 // Return a zero based extruder from the region, or extruder_override if overriden.
 unsigned int LayerTools::wall_filament(const PrintRegion &region) const
 {
@@ -715,7 +725,7 @@ std::vector<unsigned int> ToolOrdering::generate_first_layer_tool_order(const Pr
             return tool_order;
 
         for (auto layerm : target_layer->regions()) {
-            int extruder_id = layerm->region().config().option("wall_filament")->getInt();
+            int extruder_id = colorin_physical_filament_on_first_layer(*layerm->layer()->object()->print(), layerm->region().config().option("wall_filament")->getInt());
 
             for (auto expoly : layerm->raw_slices) {
                 if (offset_ex(expoly, -0.2 * scale_(first_layer_line_width)).empty())
@@ -796,7 +806,7 @@ std::vector<unsigned int> ToolOrdering::generate_first_layer_tool_order(const Pr
         return tool_order;
 
     for (auto layerm : target_layer->regions()) {
-        int extruder_id = layerm->region().config().option("wall_filament")->getInt();
+        int extruder_id = colorin_physical_filament_on_first_layer(*layerm->layer()->object()->print(), layerm->region().config().option("wall_filament")->getInt());
         const double object_line_width = Flow::extrusion_width_for_nozzle(
             object.config().line_width,
             float(primary_nozzle_diameter(object.print()->full_print_config())),
