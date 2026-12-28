@@ -3941,8 +3941,18 @@ std::vector<unsigned int> PrintObject::object_extruders() const
     const GlobalFeatureFilaments global_features = GlobalFeatureFilaments::from_config(this->print()->default_region_config(), this->print()->config().filament_diameter.size());
     for (const ModelVolume* mv : mo->volumes) {
         std::vector<int> volume_extruders = mv->get_extruders(global_features);
+        const size_t colorin_num_physical = this->print()->config().filament_diameter.size();
         for (int extruder : volume_extruders) {
             assert(extruder > 0);
+            // Bambu Colorin (Orca FullSpectrum 0.9.18): a mixed (virtual) filament uses its physical components.
+            if (size_t(extruder) > colorin_num_physical) {
+                if (const std::optional<MixedFilamentDefinition> def =
+                        this->print()->mixed_filament_manager().mixed_filament_definition_from_id(unsigned(extruder), colorin_num_physical))
+                    for (unsigned int component : def->recipe.blend.component_ids(colorin_num_physical))
+                        if (component >= 1 && component <= colorin_num_physical)
+                            extruders.push_back(component - 1);
+                continue;
+            }
             extruders.push_back(extruder - 1);
         }
     }

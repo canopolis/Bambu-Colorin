@@ -1427,7 +1427,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
             for (ModelVolume *mv : mo->volumes) {
                std::vector<int> volume_extruders = mv->get_extruders(global_features);
                for (int filament_id : volume_extruders) {
-                   if( scarf_seam_type[filament_id - 1] != 0 ) {
+                   if (filament_id >= 1 && size_t(filament_id) <= scarf_seam_type.size() && scarf_seam_type[filament_id - 1] != 0 ) { // Bambu Colorin: bounds
                        return true;
                    }
 
