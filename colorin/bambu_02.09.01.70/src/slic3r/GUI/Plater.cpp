@@ -12162,6 +12162,31 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
                                 << ", inferred=" << inferred_multi_nozzle_diameter_mode
                                 << ", file_has_rack=" << file_has_rack;
 
+                            // Bambu Colorin: a FullSpectrum 3MF from another slicer (Orca / Snapmaker) carries a printer and
+                            // filament presets Bambu does not know. Keep the user's current printer (e.g. P3C) and presets,
+                            // and import only the physical filament count, colours and the mixed-filament table.
+                            const ConfigOptionString *colorin_fs_mixed = config.option<ConfigOptionString>("mixed_filament_definitions");
+                            const ConfigOptionString *colorin_fs_printer = config.option<ConfigOptionString>("printer_settings_id");
+                            const bool colorin_fs_foreign = en_3mf_file_type != En3mfType::From_BBS && colorin_fs_mixed != nullptr &&
+                                !colorin_fs_mixed->value.empty() &&
+                                (colorin_fs_printer == nullptr || preset_bundle->printers.find_preset(colorin_fs_printer->value, false) == nullptr);
+                            if (colorin_fs_foreign) {
+                                std::vector<std::string> colorin_colours;
+                                if (const ConfigOptionStrings *opt = config.option<ConfigOptionStrings>("filament_colour"))
+                                    colorin_colours = opt->values;
+                                const std::string colorin_mixed = colorin_fs_mixed->value;
+                                BOOST_LOG_TRIVIAL(info) << "Bambu Colorin: FullSpectrum 3MF from another slicer, keeping current printer; filaments="
+                                                        << colorin_colours.size();
+                                if (!colorin_colours.empty()) {
+                                    preset_bundle->set_num_filaments((unsigned int) colorin_colours.size());
+                                    if (ConfigOptionStrings *col = preset_bundle->project_config.option<ConfigOptionStrings>("filament_colour", true)) {
+                                        col->values.resize(colorin_colours.size());
+                                        for (size_t ci = 0; ci < colorin_colours.size(); ++ci)
+                                            col->values[ci] = colorin_colours[ci];
+                                    }
+                                }
+                                preset_bundle->project_config.set_key_value("mixed_filament_definitions", new ConfigOptionString(colorin_mixed));
+                            } else
                             preset_bundle->load_config_model(filename.string(), std::move(config), file_version);
                             // The file's printer is selected now. Resolve its nozzles before the presets reload, so
                             // no reader sees the previous printer's nozzles; the mode is restored again below.
