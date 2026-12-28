@@ -1396,7 +1396,11 @@ void colorin_build_facet_snapshots(const PrintObject &print_object, ColorinFacet
         if (!data || data->empty())
             continue;
         std::unique_ptr<FacetsAnnotation> facets = mv->mmu_segmentation_facets.copy_for_slicing();
-        const unsigned int base_filament_id = unsigned(std::clamp(mv->extruder_id(), 1, int(num_total)));
+        // A volume whose own filament is a mixed (virtual) one paints its whole surface with it, so the
+        // rasterizer starts from a physical base and every sample of that mixed filament becomes paint.
+        unsigned int base_filament_id = unsigned(std::clamp(mv->extruder_id(), 1, int(num_total)));
+        if (base_filament_id > num_physical)
+            base_filament_id = 1;
         ImageMap::VolumeData facet_data = *data;
         for (ImageMap::Zone &zone : facet_data.zones)
             if (zone.render_mode == ImageMap::RenderMode::AdaptiveLocalizedCycles ||
