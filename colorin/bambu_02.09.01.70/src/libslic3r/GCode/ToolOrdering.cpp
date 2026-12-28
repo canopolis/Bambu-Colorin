@@ -487,6 +487,11 @@ static void colorin_resolve_orca_mixed(std::vector<LayerTools> &layer_tools, con
             }
         if (changed)
             sort_remove_duplicates(lt.extruders);
+        if (layer_idx < 3) {
+            std::string ids;
+            for (unsigned int ext : lt.extruders) ids += std::to_string(ext) + " ";
+            BOOST_LOG_TRIVIAL(info) << "Bambu Colorin: layer " << layer_idx << " z=" << lt.print_z << " filaments(0-based)=" << ids;
+        }
     }
 }
 
