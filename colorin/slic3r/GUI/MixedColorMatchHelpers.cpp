@@ -974,20 +974,20 @@ MixedFilamentDefinition mixed_filament_definition_from_color_match_recipe(const 
 
 static void set_color_match_config_bool(PresetBundle& preset_bundle, const std::string& key, bool value)
 {
+    // Bambu Colorin: only touch options that exist. Adding unknown keys to the
+    // print preset (e.g. Orca-only "fs_surface_paint_only") crashes Bambu Studio.
+    if (print_config_def.get(key) == nullptr)
+        return;
     DynamicPrintConfig &print_config = preset_bundle.prints.get_edited_preset().config;
     if (ConfigOptionBool *option = print_config.option<ConfigOptionBool>(key))
         option->value = value;
     else if (ConfigOptionInt *option = print_config.option<ConfigOptionInt>(key))
         option->value = value ? 1 : 0;
-    else
-        print_config.set_key_value(key, new ConfigOptionBool(value));
 
     if (ConfigOptionBool *option = preset_bundle.project_config.option<ConfigOptionBool>(key))
         option->value = value;
     else if (ConfigOptionInt *option = preset_bundle.project_config.option<ConfigOptionInt>(key))
         option->value = value ? 1 : 0;
-    else
-        preset_bundle.project_config.set_key_value(key, new ConfigOptionBool(value));
 }
 
 static void configure_surface_bias_color_match_mode(PresetBundle &preset_bundle)
