@@ -36,6 +36,11 @@ class GCode;
 class Layer;
 class ModelObject;
 class Print;
+class ModelVolume;
+class MixedFilamentManager;
+// Bambu Colorin (Orca FullSpectrum 0.9.18): the physical filaments (1-based) behind the filament ids of a volume. Mixed
+// filaments become their components and the colours of an image map count as well (they are not painted facets).
+std::vector<int> colorin_physical_filaments(const ModelVolume &volume, const std::vector<int> &filament_ids, const MixedFilamentManager &mgr, size_t num_physical);
 class PrintObject;
 class SupportLayer;
 // BBS

@@ -481,6 +481,43 @@ bool Print::is_step_done(PrintObjectStep step) const
 }
 
 // returns 0-based indices of used extruders
+std::vector<int> colorin_physical_filaments(const ModelVolume &volume, const std::vector<int> &filament_ids, const MixedFilamentManager &mgr, size_t num_physical)
+{
+    std::vector<int> out;
+    auto add_filament = [&out, &mgr, num_physical](unsigned int id) {
+        if (id <= num_physical) {
+            out.push_back(int(id));
+            return;
+        }
+        const std::optional<MixedFilamentDefinition> def = mgr.mixed_filament_definition_from_id(id, num_physical);
+        if (!def)
+            return;
+        for (unsigned int component : def->recipe.blend.component_ids(num_physical))
+            if (component >= 1 && component <= num_physical)
+                out.push_back(int(component));
+        // Filaments that appear only in the wall pattern.
+        if (def->recipe.manual_pattern)
+            for (const std::vector<MixedFilamentPhysicalRef> &group : def->recipe.manual_pattern->groups)
+                for (const MixedFilamentPhysicalRef &ref : group)
+                    if (ref.id >= 1 && ref.id <= num_physical)
+                        out.push_back(int(ref.id));
+    };
+    for (int id : filament_ids)
+        if (id > 0)
+            add_filament(unsigned(id));
+    if (volume.is_model_part())
+        if (const std::shared_ptr<const ImageMap::VolumeData> image_map = volume.image_map_data(); image_map && !image_map->empty())
+            for (const ImageMap::Zone &zone : image_map->zones)
+                if (zone.enabled)
+                    for (const ImageMap::PaletteEntry &entry : zone.palette) {
+                        const std::optional<unsigned int> id = entry.mixed_filament_stable_id == 0 ? std::nullopt :
+                            mgr.filament_id_from_stable_id(entry.mixed_filament_stable_id, num_physical);
+                        add_filament(id ? *id : entry.fallback_filament_id);
+                    }
+    sort_remove_duplicates(out);
+    return out;
+}
+
 std::vector<unsigned int> Print::object_extruders() const
 {
     std::vector<unsigned int> extruders;
@@ -496,27 +533,10 @@ std::vector<unsigned int> Print::object_extruders() const
         const GlobalFeatureFilaments global_features = GlobalFeatureFilaments::from_config(this->default_region_config(), m_config.filament_diameter.size());
         for (const ModelVolume* mv : mo->volumes) {
             std::vector<int> volume_extruders = mv->get_extruders(global_features);
-            const size_t colorin_num_physical = m_config.filament_diameter.size();
-            for (int extruder : volume_extruders) {
-                assert(extruder > 0);
-                // Bambu Colorin (Orca FullSpectrum 0.9.18): a mixed (virtual) filament uses its physical components.
-                if (size_t(extruder) > colorin_num_physical) {
-                    if (const std::optional<MixedFilamentDefinition> def =
-                            m_mixed_filament_mgr.mixed_filament_definition_from_id(unsigned(extruder), colorin_num_physical)) {
-                        for (unsigned int component : def->recipe.blend.component_ids(colorin_num_physical))
-                            if (component >= 1 && component <= colorin_num_physical)
-                                extruders.push_back(component - 1);
-                        // Filaments that appear only in the wall pattern.
-                        if (def->recipe.manual_pattern)
-                            for (const std::vector<MixedFilamentPhysicalRef> &group : def->recipe.manual_pattern->groups)
-                                for (const MixedFilamentPhysicalRef &ref : group)
-                                    if (ref.id >= 1 && ref.id <= colorin_num_physical)
-                                        extruders.push_back(ref.id - 1);
-                    }
-                    continue;
-                }
+            // Bambu Colorin (Orca FullSpectrum 0.9.18): mixed filaments and image maps use their physical components. Without
+            // the image map the plate looks like a single filament one and normalize_fdm_2() turns the prime tower off.
+            for (int extruder : colorin_physical_filaments(*mv, volume_extruders, m_mixed_filament_mgr, m_config.filament_diameter.size()))
                 extruders.push_back(extruder - 1);
-            }
         }
 
         // layer range
