@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 env:
-  BAMBU_TAG: v02.09.01.70
+  BAMBU_TAG: v02.09.02.65
 
 jobs:
   build:
