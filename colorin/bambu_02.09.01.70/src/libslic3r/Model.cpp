@@ -4696,6 +4696,8 @@ void FacetsAnnotation::remap_enforcer_block_types(const ModelVolume& mv, Enforce
     selector.deserialize(m_data, false, max_type);
     selector.remap_triangle_state(state_map);
     this->set(selector);
+}
+
 void FacetsAnnotation::remap_filament_ids(const ModelVolume &mv, EnforcerBlockerType max_type,
                                           const std::vector<int> &old_to_new_1based)
 {
