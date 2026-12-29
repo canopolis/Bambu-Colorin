@@ -3178,6 +3178,9 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
             BOOST_LOG_TRIVIAL(info) << "FullSpectrum 3MF canonical parts applied as project authority";
         } else if (!warning.empty()) {
             BOOST_LOG_TRIVIAL(warning) << "FullSpectrum 3MF canonical import warning: " << warning;
+        }
+    }
+
     // Only picks the physical colours / types and the mixed filament definitions out of a third-party
     // project config; the rest of that config stays unloaded as before.
     void _BBS_3MF_Importer::_extract_external_mixed_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat)
