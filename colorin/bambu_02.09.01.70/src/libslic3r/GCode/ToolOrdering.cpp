@@ -1,6 +1,7 @@
 #include "Print.hpp"
 #include "ToolOrdering.hpp"
 #include "MixedFilament.hpp" // Bambu Colorin
+#include "ImageMap/PerimeterEnvelopeRenderer.hpp" // Bambu Colorin
 #include "Layer.hpp"
 #include "ClipperUtils.hpp"
 #include "ParameterUtils.hpp"
@@ -174,6 +175,30 @@ static int colorin_physical_filament_on_first_layer(const Print &print, int fila
     return physical >= 1 && physical <= num_physical ? int(physical) : 1;
 }
 
+// Bambu Colorin (Orca FullSpectrum 0.9.18): the filament has a wall pattern with a different sequence per wall.
+static bool colorin_has_grouped_pattern(const MixedFilamentManager *mgr, size_t num_physical, unsigned int filament_1based)
+{
+    if (mgr == nullptr || num_physical == 0 || !mgr->is_mixed(filament_1based, num_physical))
+        return false;
+    const std::optional<MixedFilamentDefinition> definition = mgr->mixed_filament_definition_from_id(filament_1based, num_physical);
+    return definition && definition->recipe.manual_pattern && definition->recipe.manual_pattern->groups.size() > 1;
+}
+
+unsigned int LayerTools::colorin_infill_slot(const ExtrusionEntityCollection &extrusions, const PrintRegion &region, unsigned int slot_1based, int layer_index) const
+{
+    if (!colorin_has_grouped_pattern(colorin_mixed_mgr, colorin_num_physical, slot_1based))
+        return slot_1based;
+    for (const ExtrusionEntity *ee : extrusions.entities) {
+        const ExtrusionRole role = ee->is_collection() ? static_cast<const ExtrusionEntityCollection *>(ee)->role() : ee->role();
+        if (is_perimeter(role) || role == erMixed)
+            return slot_1based;
+    }
+    const int          innermost = std::max(0, region.config().wall_loops.value - 1);
+    const unsigned int physical  = colorin_mixed_mgr->resolve_perimeter(slot_1based, colorin_num_physical, std::max(0, layer_index), innermost,
+                                                                       float(print_z), float(colorin_layer_height));
+    return physical >= 1 && physical <= colorin_num_physical ? physical : slot_1based;
+}
+
 // Return a zero based extruder from the region, or extruder_override if overriden.
 unsigned int LayerTools::wall_filament(const PrintRegion &region) const
 {
@@ -200,6 +225,7 @@ unsigned int LayerTools::solid_infill_filament(const PrintRegion &region) const
 unsigned int LayerTools::extruder(const ExtrusionEntityCollection &extrusions, const PrintRegion &region) const
 {
 	unsigned int result = this->filament_slot(extrusions, region);
+	result = this->colorin_infill_slot(extrusions, region, result, this->colorin_layer_index); // Bambu Colorin
 	result = (result == 0) ? 0 : result - 1;
 	return resolve_mixed(result);
 }
@@ -487,6 +513,7 @@ void ToolOrdering::handle_dontcare_extruder(unsigned int last_extruder_id)
 
 // Bambu Colorin (Orca FullSpectrum 0.9.18): mixed (virtual) filaments above the physical ones resolve to one
 // physical filament per layer (Orca MixedFilamentManager::resolve), before anything indexes filament settings.
+// At this point LayerTools::extruders is still 1-based (0 = "don't care"); mixed_filament_resolution is 0-based.
 static void colorin_resolve_orca_mixed(std::vector<LayerTools> &layer_tools, const Print &print)
 {
     const size_t num_physical = print.config().filament_diameter.size();
@@ -494,24 +521,34 @@ static void colorin_resolve_orca_mixed(std::vector<LayerTools> &layer_tools, con
     const size_t num_total = mgr.total_filaments(num_physical);
     if (num_total <= num_physical || layer_tools.empty())
         return;
+    const float height_a    = float(print.config().mixed_color_layer_height_a.value);
+    const float height_b    = float(print.config().mixed_color_layer_height_b.value);
+    const float base_height = print.objects().empty() ? 0.2f : std::max(0.01f, float(print.objects().front()->config().layer_height.value));
     coordf_t prev_z = 0.;
+    int      object_layer_idx = 0;
     for (size_t layer_idx = 0; layer_idx < layer_tools.size(); ++ layer_idx) {
         LayerTools &lt = layer_tools[layer_idx];
-        const float height = float(std::max<coordf_t>(lt.print_z - prev_z, 0.01));
+        // The cadence follows the layers of the object, support or raft layers in between do not count (as in Orca).
+        if (lt.colorin_layer_index >= 0)
+            object_layer_idx = lt.colorin_layer_index;
+        const float height = lt.colorin_layer_height > 0. ? float(lt.colorin_layer_height) : float(std::max<coordf_t>(lt.print_z - prev_z, 0.01));
         prev_z = lt.print_z;
         for (unsigned int id = unsigned(num_physical) + 1; id <= unsigned(num_total); ++ id) {
             if (!mgr.is_mixed(id, num_physical))
                 continue;
-            unsigned int physical = mgr.resolve(id, num_physical, int(layer_idx), float(lt.print_z), height);
+            unsigned int physical = mgr.effective_painted_region_filament_id(id, num_physical, object_layer_idx, float(lt.print_z), height,
+                                                                             height_a, height_b, base_height);
+            if (physical > num_physical) // grouped wall pattern
+                physical = mgr.resolve(id, num_physical, object_layer_idx, float(lt.print_z), height);
             if (physical == 0 || physical > num_physical)
                 physical = 1;
             lt.mixed_filament_resolution[id - 1] = physical - 1;
         }
         bool changed = false;
         for (unsigned int &ext : lt.extruders)
-            if (ext >= num_physical) {
-                auto it = lt.mixed_filament_resolution.find(ext);
-                ext = it != lt.mixed_filament_resolution.end() ? it->second : 0;
+            if (ext > num_physical) {
+                auto it = lt.mixed_filament_resolution.find(ext - 1);
+                ext = it != lt.mixed_filament_resolution.end() ? it->second + 1 : 1;
                 changed = true;
             }
         if (changed)
@@ -519,8 +556,26 @@ static void colorin_resolve_orca_mixed(std::vector<LayerTools> &layer_tools, con
         if (layer_idx < 3) {
             std::string ids;
             for (unsigned int ext : lt.extruders) ids += std::to_string(ext) + " ";
-            BOOST_LOG_TRIVIAL(info) << "Bambu Colorin: layer " << layer_idx << " z=" << lt.print_z << " filaments(0-based)=" << ids;
+            BOOST_LOG_TRIVIAL(info) << "Bambu Colorin: layer " << layer_idx << " z=" << lt.print_z << " filaments(1-based)=" << ids;
         }
+    }
+}
+
+// Bambu Colorin (Orca FullSpectrum 0.9.18, preserve_extruder_order): the walls of a grouped pattern print from the
+// outer one inwards. The filaments keep the positions the flush optimizer gave them, only their order changes.
+static void colorin_enforce_perimeter_order(std::vector<LayerTools> &layer_tools)
+{
+    for (LayerTools &lt : layer_tools) {
+        if (lt.colorin_perimeter_order.size() < 2)
+            continue;
+        std::vector<unsigned int> wanted;
+        for (unsigned int id : lt.colorin_perimeter_order)
+            if (lt.has_extruder(id))
+                wanted.emplace_back(id);
+        size_t next = 0;
+        for (unsigned int &ext : lt.extruders)
+            if (next < wanted.size() && std::find(wanted.begin(), wanted.end(), ext) != wanted.end())
+                ext = wanted[next ++];
     }
 }
 
@@ -532,6 +587,7 @@ void ToolOrdering::sort_and_build_data(const Print& print, unsigned int first_ex
     this->resolve_mixed_filaments(print.config());
     reorder_extruders_for_minimum_flush_volume(reorder_first_layer);
     this->enforce_mixed_component_order();
+    colorin_enforce_perimeter_order(m_layer_tools); // Bambu Colorin
     m_sorted = true;
 
     double max_layer_height = 0.;
@@ -564,6 +620,7 @@ void ToolOrdering::sort_and_build_data(const PrintObject& object , unsigned int 
     this->resolve_mixed_filaments(object.print()->config());
     reorder_extruders_for_minimum_flush_volume(reorder_first_layer);
     this->enforce_mixed_component_order();
+    colorin_enforce_perimeter_order(m_layer_tools); // Bambu Colorin
     m_sorted = true;
 
     double max_layer_height = calc_max_layer_height(object.print()->config(), object_max_layer_height(object));
@@ -972,6 +1029,7 @@ void ToolOrdering::collect_extruders(const PrintObject &object, const std::vecto
         max_contact_z = max_nozzle * max_bridge_flow + EPSILON;
     }
 
+    std::map<unsigned int, size_t> colorin_cadence_layers; // Bambu Colorin: layers per filament of the even cadence
     // Collect the object extruders.
     for (auto layer : object.layers()) {
         LayerTools &layer_tools = this->tools_for_layer(layer->print_z);
@@ -996,6 +1054,20 @@ void ToolOrdering::collect_extruders(const PrintObject &object, const std::vecto
         if (layer->has_extrusions())
             m_object_all_layer_indices[&object].push_back(
                 static_cast<size_t>(&layer_tools - m_layer_tools.data()));
+
+        // Bambu Colorin (Orca FullSpectrum 0.9.18): mixed filament context, and the filament of the whole object on this
+        // layer when an image map asks for one even cadence.
+        const size_t colorin_num_physical = object.print()->config().filament_diameter.size();
+        const MixedFilamentManager &colorin_mgr = object.print()->mixed_filament_manager();
+        layer_tools.colorin_mixed_mgr    = &colorin_mgr;
+        layer_tools.colorin_num_physical = colorin_num_physical;
+        layer_tools.colorin_layer_index  = layerCount;
+        layer_tools.colorin_layer_height = layer->height;
+        const std::optional<unsigned int> colorin_whole_object = object.model_object() == nullptr ? std::nullopt :
+            ImageMap::model_whole_object_cadence_filament(*object.model_object(), colorin_mgr, colorin_num_physical, layerCount,
+                                                          float(layer->print_z), float(layer->height));
+        if (colorin_whole_object)
+            ++ colorin_cadence_layers[*colorin_whole_object];
 
         // Override extruder with the next
     	for (; it_per_layer_extruder_override != per_layer_extruder_switches.end() && it_per_layer_extruder_override->first < layer->print_z + EPSILON; ++ it_per_layer_extruder_override)
@@ -1031,9 +1103,24 @@ void ToolOrdering::collect_extruders(const PrintObject &object, const std::vecto
                             something_nonoverriddable = true;
                 }
 
-                if (something_nonoverriddable){
-                    const unsigned int wall_filament =
+                if (something_nonoverriddable || colorin_whole_object){
+                    unsigned int wall_filament =
                         (extruder_override == 0) ? region.config().wall_filament.value : extruder_override;
+                    // Bambu Colorin: one filament for the whole object, or one per wall of a grouped pattern.
+                    if (colorin_whole_object)
+                        wall_filament = *colorin_whole_object;
+                    else if (colorin_has_grouped_pattern(&colorin_mgr, colorin_num_physical, wall_filament)) {
+                        const std::vector<unsigned int> ordered = colorin_mgr.ordered_perimeter_extruders(
+                            wall_filament, colorin_num_physical, layerCount, float(layer->print_z), float(layer->height));
+                        for (unsigned int id : ordered) {
+                            layer_tools.extruders.emplace_back(id);
+                            std::vector<unsigned int> &order = layer_tools.colorin_perimeter_order;
+                            if (ordered.size() > 1 && std::find(order.begin(), order.end(), id - 1) == order.end())
+                                order.emplace_back(id - 1);
+                        }
+                        if (!ordered.empty())
+                            wall_filament = ordered.front();
+                    }
                     layer_tools.extruders.emplace_back(wall_filament);
                     record_mixed_height(wall_filament, *layerm);
                     if (may_touch_bed && wall_filament > 0 && extrusion_touches_bed(layerm->perimeters, layer->print_z))
@@ -1074,7 +1161,9 @@ void ToolOrdering::collect_extruders(const PrintObject &object, const std::vecto
                 // fill represents infill extrusions of a single island.
                 const auto *fill = dynamic_cast<const ExtrusionEntityCollection*>(ee);
                 if (! fill->entities.empty()) {
-                    fill_slots.emplace_back(layer_tools.filament_slot(*fill, region));
+                    // Bambu Colorin: same decision as GCode::process_layer().
+                    fill_slots.emplace_back(colorin_whole_object ? *colorin_whole_object :
+                        layer_tools.colorin_infill_slot(*fill, region, layer_tools.filament_slot(*fill, region), layerCount));
                     if (may_touch_bed && fill_slots.back() > 0 && extrusion_touches_bed(*fill, layer->print_z))
                         bed_fill_slots.emplace_back(fill_slots.back());
                 }
@@ -1088,7 +1177,7 @@ void ToolOrdering::collect_extruders(const PrintObject &object, const std::vecto
                 }
             }
 
-            if (something_nonoverriddable) {
+            if (something_nonoverriddable || colorin_whole_object) {
                 for (unsigned int slot : fill_slots) {
                     layer_tools.extruders.emplace_back(slot);
                     record_mixed_height(slot, *layerm);
@@ -1176,6 +1265,17 @@ void ToolOrdering::collect_extruders(const PrintObject &object, const std::vecto
         layerCount++;
     }
 
+    // Bambu Colorin: written to log_colorin.txt to check the colour cadence.
+    {
+        std::string cadence;
+        for (const auto &[id, count] : colorin_cadence_layers)
+            cadence += " F" + std::to_string(id) + "=" + std::to_string(count);
+        size_t split_layers = 0;
+        for (const LayerTools &lt : m_layer_tools)
+            split_layers += lt.colorin_perimeter_order.size() > 1;
+        BOOST_LOG_TRIVIAL(info) << "Bambu Colorin: whole-object cadence layers:" << (cadence.empty() ? " off" : cadence)
+                                << "; layers with a filament per wall: " << split_layers;
+    }
     sort_remove_duplicates(firstLayerExtruders);
     sort_remove_duplicates(bed_contact_extruders);
     if (! bed_contact_extruders.empty() && object.has_brim()) {

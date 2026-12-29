@@ -143,21 +143,25 @@ class ExtrusionEntity
 public:
     ExtrusionEntity() = default;
     ExtrusionEntity(const ExtrusionEntity &rhs){
+        inset_idx        = rhs.inset_idx; // Bambu Colorin
         m_customize_flag = rhs.m_customize_flag;
         m_cooling_node   = rhs.m_cooling_node;
     };
     ExtrusionEntity(ExtrusionEntity &&rhs){
+        inset_idx        = rhs.inset_idx; // Bambu Colorin
         m_customize_flag = rhs.m_customize_flag;
         m_cooling_node   = rhs.m_cooling_node;
     };
     ExtrusionEntity &operator=(const ExtrusionEntity &rhs)
     {
+        inset_idx        = rhs.inset_idx; // Bambu Colorin
         m_customize_flag = rhs.m_customize_flag;
         m_cooling_node   = rhs.m_cooling_node;
         return *this;
     }
     ExtrusionEntity &operator=(ExtrusionEntity &&rhs)
     {
+        inset_idx        = rhs.inset_idx; // Bambu Colorin
         m_customize_flag = rhs.m_customize_flag;
         m_cooling_node   = rhs.m_cooling_node;
         return *this;
@@ -441,20 +445,22 @@ public:
     ExtrusionPaths paths;
 
     ExtrusionMultiPath() {}
-    ExtrusionMultiPath(const ExtrusionMultiPath &rhs) : paths(rhs.paths), m_can_reverse(rhs.m_can_reverse) {}
-    ExtrusionMultiPath(ExtrusionMultiPath &&rhs) : paths(std::move(rhs.paths)), m_can_reverse(rhs.m_can_reverse) {}
+    ExtrusionMultiPath(const ExtrusionMultiPath &rhs) : paths(rhs.paths), m_can_reverse(rhs.m_can_reverse) { inset_idx = rhs.inset_idx; /* Bambu Colorin */ }
+    ExtrusionMultiPath(ExtrusionMultiPath &&rhs) : paths(std::move(rhs.paths)), m_can_reverse(rhs.m_can_reverse) { inset_idx = rhs.inset_idx; /* Bambu Colorin */ }
     ExtrusionMultiPath(const ExtrusionPaths &paths) : paths(paths) {}
     ExtrusionMultiPath(const ExtrusionPath &path) {this->paths.push_back(path); m_can_reverse = path.can_reverse(); }
 
     ExtrusionMultiPath &operator=(const ExtrusionMultiPath &rhs)
     {
         this->paths   = rhs.paths;
+        inset_idx     = rhs.inset_idx; // Bambu Colorin
         m_can_reverse = rhs.m_can_reverse;
         return *this;
     }
     ExtrusionMultiPath &operator=(ExtrusionMultiPath &&rhs)
     {
         this->paths   = std::move(rhs.paths);
+        inset_idx     = rhs.inset_idx; // Bambu Colorin
         m_can_reverse = rhs.m_can_reverse;
         return *this;
     }

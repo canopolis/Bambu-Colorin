@@ -506,6 +506,12 @@ std::vector<unsigned int> Print::object_extruders() const
                         for (unsigned int component : def->recipe.blend.component_ids(colorin_num_physical))
                             if (component >= 1 && component <= colorin_num_physical)
                                 extruders.push_back(component - 1);
+                        // Filaments that appear only in the wall pattern.
+                        if (def->recipe.manual_pattern)
+                            for (const std::vector<MixedFilamentPhysicalRef> &group : def->recipe.manual_pattern->groups)
+                                for (const MixedFilamentPhysicalRef &ref : group)
+                                    if (ref.id >= 1 && ref.id <= colorin_num_physical)
+                                        extruders.push_back(ref.id - 1);
                     }
                     continue;
                 }
