@@ -510,6 +510,16 @@ bool ArchiveImportState::apply_to_model_and_config(Model                        
         }
 
         const std::vector<std::string> refs = physical_filament_refs(canonical.materials);
+        // Bambu Colorin: Bambu Studio does not read the project settings of a 3MF made by another
+        // slicer, so take the physical filament colours from the canonical materials part.
+        if (!canonical.materials.physical_filaments.empty()) {
+            std::vector<std::string> colours;
+            for (const PhysicalFilament &filament : canonical.materials.physical_filaments)
+                colours.emplace_back(filament.color.empty() ? std::string("#FFFFFF") : filament.color);
+            const ConfigOptionStrings *current = config.option<ConfigOptionStrings>("filament_colour");
+            if (current == nullptr || current->values.size() < colours.size())
+                config.set_key_value("filament_colour", new ConfigOptionStrings(colours));
+        }
         if (canonical.mixed_filaments)
             set_mixed_definitions(config, legacy_rows_from_mixed_filaments(*canonical.mixed_filaments, refs));
         else
