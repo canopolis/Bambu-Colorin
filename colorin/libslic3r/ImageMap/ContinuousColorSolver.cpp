@@ -9,6 +9,8 @@
 #include "../MixedFilament.hpp"
 #include "../filament_mixer_model.h"
 
+#include <tbb/parallel_for.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -792,12 +794,12 @@ std::vector<size_t> select_continuous_color_components(const std::vector<Continu
     // threshold. Removing one changes the printable gamut: a neutral texture
     // background then turns into visible CMY/RGB layer stripes. Explicit
     // component counts still rank the palette by source relevance below.
-    // Bambu Colorin: with more than four filaments the cycle gets long (visible stripes) and its ratios coarse. Compare
+    // Bambu Colorin: with more than five filaments the cycle gets long (visible stripes) and its ratios coarse. Compare
     // every combination against the colours of the model and keep the smallest one that is practically as good as using
     // all of them. Neutral, black and white stay whenever the model needs them, because leaving them out raises the error.
     if (maximum_automatic_count < 2)
         maximum_automatic_count = pool.size();
-    if (automatic && ((pool.size() <= 4 && pool.size() <= maximum_automatic_count) || representative_colors.empty())) {
+    if (automatic && ((pool.size() <= 5 && pool.size() <= maximum_automatic_count) || representative_colors.empty())) {
         std::sort(pool.begin(), pool.end());
         if (pool.size() > maximum_automatic_count)
             pool.resize(maximum_automatic_count);
@@ -824,27 +826,58 @@ std::vector<size_t> select_continuous_color_components(const std::vector<Continu
         const std::vector<std::pair<float, float>> errors = solver.subset_errors(representative_colors);
         if (errors.empty())
             return pool;
+        // The solver of the whole pool mixes in coarse steps (the more components, the coarser), which makes the small
+        // sets look worse than they print. So the best sets of every size are measured again with their own solver.
+        // The first size which prints as well as all the filaments together wins.
+        constexpr size_t CANDIDATES_PER_SIZE = 4;
+        struct Choice { size_t mask; std::pair<float, float> error; };
         const std::pair<float, float> reference = errors.back();
-        const size_t largest = std::min(pool.size(), maximum_automatic_count);
+        const size_t                  largest   = std::min(pool.size(), maximum_automatic_count);
+        Choice                        chosen{0, {std::numeric_limits<float>::max(), std::numeric_limits<float>::max()}};
         for (size_t count = 2; count <= largest; ++count) {
-            const bool last      = count == largest; // no smaller set is good enough: take the best one that fits the printer
-            size_t     best_mask = 0;
+            std::vector<size_t> masks;
             for (size_t mask = 1; mask < errors.size(); ++mask) {
                 size_t bits = 0;
                 for (size_t value = mask; value != 0; value &= value - 1)
                     ++bits;
-                if (bits == count && (last || (errors[mask].first <= reference.first + MEAN_TOLERANCE &&
-                                               errors[mask].second <= reference.second + WORST_TOLERANCE)) &&
-                    (best_mask == 0 || errors[mask].first < errors[best_mask].first))
-                    best_mask = mask;
+                if (bits == count)
+                    masks.emplace_back(mask);
             }
-            if (best_mask != 0) {
-                std::vector<size_t> chosen;
+            const size_t kept = std::min(CANDIDATES_PER_SIZE, masks.size());
+            std::partial_sort(masks.begin(), masks.begin() + kept, masks.end(), [&errors](size_t lhs, size_t rhs) {
+                return errors[lhs].first != errors[rhs].first ? errors[lhs].first < errors[rhs].first : lhs < rhs;
+            });
+            Choice best{0, {std::numeric_limits<float>::max(), std::numeric_limits<float>::max()}};
+            std::vector<std::pair<float, float>> refined_errors(kept);
+            tbb::parallel_for(size_t(0), kept, [&](size_t candidate) {
+                refined_errors[candidate] = errors[masks[candidate]];
+                if (count == pool.size())
+                    return;
+                std::vector<ContinuousColorComponent> subset;
                 for (size_t index = 0; index < pool.size(); ++index)
-                    if (best_mask & (size_t(1) << index))
-                        chosen.emplace_back(pool[index]);
-                return chosen;
+                    if (masks[candidate] & (size_t(1) << index))
+                        subset.emplace_back(components[pool[index]]);
+                const auto refined = ContinuousColorSolver(std::move(subset), color_mix_model).subset_errors(representative_colors);
+                if (!refined.empty())
+                    refined_errors[candidate] = refined.back();
+            });
+            for (size_t candidate = 0; candidate < kept; ++candidate)
+                if (refined_errors[candidate].first < best.error.first)
+                    best = {masks[candidate], refined_errors[candidate]};
+            if (best.error.first < chosen.error.first)
+                chosen = best;
+            if (best.mask != 0 && best.error.first <= reference.first + MEAN_TOLERANCE &&
+                best.error.second <= reference.second + WORST_TOLERANCE) {
+                chosen = best;
+                break;
             }
+        }
+        if (chosen.mask != 0) {
+            std::vector<size_t> result;
+            for (size_t index = 0; index < pool.size(); ++index)
+                if (chosen.mask & (size_t(1) << index))
+                    result.emplace_back(pool[index]);
+            return result;
         }
         return pool;
     }

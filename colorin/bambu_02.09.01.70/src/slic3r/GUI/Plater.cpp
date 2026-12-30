@@ -7000,6 +7000,7 @@ void Sidebar::on_filaments_delete(size_t filament_id)
 
     // 3D is refreshed by Plater::update() after this returns; only rebuild the sidebar list.
     update_mixed_filament_list(false);
+    colorin_mixed_sidebar_refresh(); // Bambu Colorin: drop the mixes of the removed filament
 }
 
 void Sidebar::add_filament() {
@@ -29932,6 +29933,8 @@ void Plater::on_filament_count_change(size_t num_filaments)
 
 void Plater::on_filaments_delete(size_t num_filaments, size_t filament_id, int replace_filament_id, const std::vector<unsigned char>& is_mixed_before_delete)
 {
+    colorin_mixed_before_filament_delete(filament_id); // Bambu Colorin
+
     // only update elements in plater
     update_filament_colors_in_full_config();
 

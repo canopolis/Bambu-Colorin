@@ -9,6 +9,9 @@ namespace Slic3r { namespace GUI {
 void colorin_mixed_sidebar_create(wxWindow* parent, wxSizer* sizer, const wxColour& title_bg);
 // Re-reads the mixed filament manager and redraws the table.
 void colorin_mixed_sidebar_refresh();
+// Call before the model is touched when a physical filament goes away: the recipes are renumbered and every object
+// keeps the mix it was using.
+void colorin_mixed_before_filament_delete(size_t filament_id);
 // Orca Sidebar::delete_mixed_filament (without Orca's "transfer to" step, which Bambu lacks).
 void colorin_delete_mixed_filament(size_t mixed_index);
 // After a mixed filament edit: Bambu refreshes its filament list, then the table is redrawn.

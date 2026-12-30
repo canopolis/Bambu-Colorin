@@ -7,6 +7,8 @@
 #include "MainFrame.hpp"
 #include "Plater.hpp"
 #include "Tab.hpp"
+#include "GUI_ObjectList.hpp"
+#include "libslic3r/Model.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/MixedFilament.hpp"
 #include <wx/sizer.h>
@@ -15,6 +17,71 @@
 namespace Slic3r { namespace GUI {
 
 static SidebarFilamentMenu* g_colorin_menu = nullptr;
+
+// The id of a mix is its row after the physical filaments, so it moves when filaments are added or removed. These are
+// the objects and parts which use a mix, with the identity of the mix (which never changes).
+struct ColorinMixUse { size_t object; int volume; MixedFilamentStableId stable_id; };
+static std::vector<ColorinMixUse> s_pending_uses;
+static size_t                     s_last_num_physical = 0;
+
+static std::vector<ColorinMixUse> colorin_collect_mix_uses(const MixedFilamentManager& manager, size_t num_physical)
+{
+    std::vector<ColorinMixUse> uses;
+    if (num_physical == 0 || wxGetApp().plater() == nullptr)
+        return uses;
+    const std::vector<MixedFilamentDefinition> definitions = manager.mixed_filament_definitions(num_physical);
+    std::vector<MixedFilamentStableId>         stable_ids; // by id - num_physical - 1
+    for (unsigned int id = unsigned(num_physical) + 1; id <= unsigned(manager.total_filaments(num_physical)); ++id) {
+        MixedFilamentStableId stable = 0;
+        for (const MixedFilamentDefinition& definition : definitions) {
+            const auto found = manager.filament_id_from_stable_id(definition.identity.stable_id, num_physical);
+            if (found && *found == id) {
+                stable = definition.identity.stable_id;
+                break;
+            }
+        }
+        stable_ids.emplace_back(stable);
+    }
+    const auto add = [&](const ModelConfigObject& config, size_t object, int volume) {
+        const int id = config.has("extruder") ? config.extruder() : 0;
+        if (id > int(num_physical) && size_t(id) - num_physical <= stable_ids.size() && stable_ids[size_t(id) - num_physical - 1] != 0)
+            uses.push_back({object, volume, stable_ids[size_t(id) - num_physical - 1]});
+    };
+    const ModelObjectPtrs& objects = wxGetApp().plater()->model().objects;
+    for (size_t object = 0; object < objects.size(); ++object) {
+        add(objects[object]->config, object, -1);
+        for (size_t volume = 0; volume < objects[object]->volumes.size(); ++volume)
+            add(objects[object]->volumes[volume]->config, object, int(volume));
+    }
+    return uses;
+}
+
+static void colorin_restore_mix_uses(const std::vector<ColorinMixUse>& uses, const MixedFilamentManager& manager, size_t num_physical)
+{
+    if (uses.empty() || wxGetApp().plater() == nullptr)
+        return;
+    ModelObjectPtrs& objects = wxGetApp().plater()->model().objects;
+    for (const ColorinMixUse& use : uses) {
+        if (use.object >= objects.size() || use.volume >= int(objects[use.object]->volumes.size()))
+            continue;
+        const std::optional<unsigned int> id = manager.filament_id_from_stable_id(use.stable_id, num_physical);
+        ModelConfigObject& config = use.volume < 0 ? objects[use.object]->config : objects[use.object]->volumes[size_t(use.volume)]->config;
+        config.set_key_value("extruder", new ConfigOptionInt(id ? int(*id) : 1));
+    }
+    if (ObjectList* list = wxGetApp().obj_list())
+        list->update_objects_list_filament_column(num_physical);
+}
+
+void colorin_mixed_before_filament_delete(size_t filament_id)
+{
+    PresetBundle* preset_bundle = wxGetApp().preset_bundle;
+    if (preset_bundle == nullptr || filament_id >= s_last_num_physical)
+        return;
+    MixedFilamentManager& manager = preset_bundle->mixed_filaments;
+    s_pending_uses = colorin_collect_mix_uses(manager, s_last_num_physical);
+    manager.remove_physical_filament(unsigned(filament_id) + 1);
+    preset_bundle->project_config.set_key_value("mixed_filament_definitions", new ConfigOptionString(manager.serialize_custom_entries()));
+}
 
 static std::vector<std::pair<std::string, std::string>> colorin_physical_filaments()
 {
@@ -123,6 +190,12 @@ void colorin_mixed_sidebar_refresh()
     // Another project was opened: its mixes replace the ones shown, also when the filament colours are the same.
     const bool other_project = custom != s_last_custom && custom != mixed_mgr.serialize_custom_entries();
     s_last_custom            = custom;
+    std::vector<ColorinMixUse> uses;
+    if (s_last_num_physical != num_physical)
+        std::swap(uses, s_pending_uses);
+    if (uses.empty() && !other_project && s_last_num_physical != 0 && s_last_num_physical != num_physical)
+        uses = colorin_collect_mix_uses(mixed_mgr, s_last_num_physical);
+    s_last_num_physical = num_physical;
     if (colors != s_last_colors || other_project || mixed_mgr.mixed_filament_definitions(num_physical).empty()) {
         s_last_colors = colors;
         mixed_mgr.auto_generate(colors);
@@ -130,6 +203,7 @@ void colorin_mixed_sidebar_refresh()
         mixed_mgr.load_custom_entries(custom, colors);
     }
     mixed_mgr.refresh_display_colors(colors);
+    colorin_restore_mix_uses(uses, mixed_mgr, num_physical);
     std::vector<MixedFilamentDefinition> mixed_filaments = mixed_mgr.mixed_filament_definitions(num_physical);
     g_colorin_menu->colorin_refresh_mixed_only(mixed_filaments);
     g_colorin_menu->colorin_hide_physical_section();
