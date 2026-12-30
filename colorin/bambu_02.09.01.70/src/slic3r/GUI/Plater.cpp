@@ -12967,8 +12967,13 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
                                     }
                                 }
                                 preset_bundle->project_config.set_key_value("mixed_filament_definitions", new ConfigOptionString(colorin_mixed));
-                            } else
-                            preset_bundle->load_config_model(filename.string(), std::move(config), file_version);
+                            } else {
+                                // Bambu only takes its own project options from the file, so the mixes are taken here
+                                // (without this a reopened project lost them and was sliced with other colours).
+                                const std::string colorin_saved_mixed = colorin_fs_mixed != nullptr ? colorin_fs_mixed->value : std::string();
+                                preset_bundle->load_config_model(filename.string(), std::move(config), file_version);
+                                preset_bundle->project_config.set_key_value("mixed_filament_definitions", new ConfigOptionString(colorin_saved_mixed));
+                            }
                             // The file's printer is selected now. Resolve its nozzles before the presets reload, so
                             // no reader sees the previous printer's nozzles; the mode is restored again below.
                             preset_bundle->project_config.opt<ConfigOptionBool>("multi_nozzle_diameter_mode", true)->value =
