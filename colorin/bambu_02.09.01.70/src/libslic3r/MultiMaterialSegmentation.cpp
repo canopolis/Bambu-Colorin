@@ -1406,26 +1406,35 @@ void colorin_build_facet_snapshots(const PrintObject &print_object, ColorinFacet
         if (!data || data->empty())
             continue;
         std::unique_ptr<FacetsAnnotation> facets = mv->mmu_segmentation_facets.copy_for_slicing();
-        // A volume whose own filament is a mixed (virtual) one paints its whole surface with it, so the
-        // rasterizer starts from a physical base and every sample of that mixed filament becomes paint.
+        const auto resolve = [&mixed_manager, num_physical, num_total](const ImageMap::PaletteEntry &entry) {
+            if (entry.mixed_filament_stable_id != 0) {
+                const std::optional<unsigned int> stable_id = mixed_manager.filament_id_from_stable_id(entry.mixed_filament_stable_id, num_physical);
+                if (stable_id && *stable_id <= num_total)
+                    return *stable_id;
+            }
+            return entry.fallback_filament_id <= num_total ? entry.fallback_filament_id : 0u;
+        };
+        // The rasterizer leaves the samples of the base filament unpainted, and those keep the filament of the volume.
+        // When the volume uses a mixed (virtual) filament every colour has to become paint, so the base must be an id
+        // which no colour of the image uses (with filament 1 as base its colour printed with the mix of the volume).
         unsigned int base_filament_id = unsigned(std::clamp(mv->extruder_id(), 1, int(num_total)));
-        if (base_filament_id > num_physical)
-            base_filament_id = 1;
+        if (base_filament_id > num_physical) {
+            std::vector<bool> used(size_t(EnforcerBlockerType::ExtruderMax) + 1, false);
+            for (const ImageMap::Zone &zone : data->zones)
+                for (const ImageMap::PaletteEntry &entry : zone.palette)
+                    if (const unsigned int id = resolve(entry); id < used.size())
+                        used[id] = true;
+            base_filament_id = unsigned(EnforcerBlockerType::ExtruderMax);
+            while (base_filament_id > 1 && used[base_filament_id])
+                --base_filament_id;
+        }
         ImageMap::VolumeData facet_data = *data;
         for (ImageMap::Zone &zone : facet_data.zones)
             if (zone.render_mode == ImageMap::RenderMode::AdaptiveLocalizedCycles ||
                 (zone.render_mode == ImageMap::RenderMode::PerimeterModulationV2 && zone.synchronize_whole_object_cadence))
                 zone.enabled = false;
         const ImageMap::FacetRasterization rasterized = ImageMap::rasterize_facets(
-            mv->mesh(), facet_data, base_filament_id,
-            [&mixed_manager, num_physical, num_total](const ImageMap::PaletteEntry &entry) {
-                if (entry.mixed_filament_stable_id != 0) {
-                    const std::optional<unsigned int> stable_id = mixed_manager.filament_id_from_stable_id(entry.mixed_filament_stable_id, num_physical);
-                    if (stable_id && *stable_id <= num_total)
-                        return *stable_id;
-                }
-                return entry.fallback_filament_id <= num_total ? entry.fallback_filament_id : 0u;
-            });
+            mv->mesh(), facet_data, base_filament_id, resolve);
         for (const ImageMap::RasterizedFacet &facet : rasterized.facets)
             if (!facet.encoded_states.empty())
                 facets->set_triangle_from_string(int(facet.triangle_index), facet.encoded_states);
@@ -2445,9 +2454,9 @@ static float adaptive_perimeter_shell_width(const PrintObject &print_object)
         const PrintRegionConfig &region_config = region.config();
         const size_t extruder_idx = size_t(std::max(1, region_config.wall_filament.value) - 1);
         const double nozzle_diameter = print_config.nozzle_diameter.get_at(extruder_idx);
-        double outer_width = region_config.get_abs_value("outer_wall_line_width", nozzle_diameter);
+        double outer_width = region_config.outer_wall_line_width.value;
         if (outer_width <= 0.)
-            outer_width = region_config.get_abs_value("line_width", nozzle_diameter);
+            outer_width = print_object.config().line_width.value;
         if (outer_width <= 0.)
             outer_width = nozzle_diameter;
         double carrier_width = outer_width;
@@ -2459,9 +2468,9 @@ static float adaptive_perimeter_shell_width(const PrintObject &print_object)
         } else if (use_xy_perimeter_modulation) {
             carrier_width = std::max(carrier_width, print_config.image_map_perimeter_printable_width.value);
         }
-        double inner_width = region_config.get_abs_value("inner_wall_line_width", nozzle_diameter);
+        double inner_width = region_config.inner_wall_line_width.value;
         if (inner_width <= 0.)
-            inner_width = region_config.get_abs_value("line_width", nozzle_diameter);
+            inner_width = print_object.config().line_width.value;
         if (inner_width <= 0.)
             inner_width = nozzle_diameter;
 

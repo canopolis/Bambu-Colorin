@@ -10,6 +10,8 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+struct indexed_triangle_set;
+
 namespace Slic3r {
 
 class TriangleMesh;
@@ -115,6 +117,9 @@ struct ColorinObjInfo
     std::string                          source_format{"OBJ"};
     bool                                 has_uv_png{false};
 };
+// Bambu Colorin: join the vertices which files (every GLB, many OBJ) repeat along the texture seams. Without it the mesh
+// has open edges there. The texture coordinates are kept per triangle, so the colours do not change.
+extern void colorin_weld_vertices(indexed_triangle_set& its, ColorinObjInfo& info);
 extern bool colorin_load_obj(const char* path,
                      TriangleMesh* mesh,
                      ColorinObjInfo& vertex_colors,

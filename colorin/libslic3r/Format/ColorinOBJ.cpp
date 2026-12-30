@@ -390,6 +390,7 @@ bool colorin_load_obj(const char *path,
         }
     }
 
+    colorin_weld_vertices(its, obj_info);
     *meshptr = TriangleMesh(std::move(its));
     if (meshptr->empty()) {
         BOOST_LOG_TRIVIAL(error) << "colorin_load_obj: This OBJ file couldn't be read because it's empty. " << path;
@@ -428,6 +429,82 @@ bool colorin_load_obj(const char *path,
     }
 
     return ret;
+}
+
+void colorin_weld_vertices(indexed_triangle_set& its, ColorinObjInfo& info)
+{
+    const size_t vertex_count = its.vertices.size();
+    const size_t face_count   = its.indices.size();
+    const bool   has_colors   = info.vertex_colors.size() == vertex_count;
+    if (vertex_count == 0 || (!info.vertex_colors.empty() && !has_colors))
+        return;
+
+    // Same position (and the same colour when the colour belongs to the vertex).
+    auto key = [&](int index) {
+        const Vec3f& v = its.vertices[size_t(index)];
+        const RGBA   c = has_colors ? info.vertex_colors[size_t(index)] : RGBA{0.f, 0.f, 0.f, 0.f};
+        return std::array<float, 7>{v.x() + 0.f, v.y() + 0.f, v.z() + 0.f, c[0], c[1], c[2], c[3]};
+    };
+    std::vector<int> order(vertex_count);
+    for (size_t index = 0; index < vertex_count; ++index)
+        order[index] = int(index);
+    std::sort(order.begin(), order.end(), [&key](int lhs, int rhs) {
+        const auto a = key(lhs), b = key(rhs);
+        return a != b ? a < b : lhs < rhs;
+    });
+    std::vector<int> first(vertex_count);
+    size_t           repeated = 0;
+    for (size_t index = 0; index < vertex_count; ++index) {
+        const bool same      = index > 0 && key(order[index]) == key(order[index - 1]);
+        first[size_t(order[index])] = same ? first[size_t(order[index - 1])] : order[index];
+        repeated += same;
+    }
+    if (repeated == 0)
+        return;
+
+    std::vector<int> renumbered(vertex_count, -1);
+    size_t           kept = 0;
+    for (size_t index = 0; index < vertex_count; ++index)
+        if (first[index] == int(index)) {
+            its.vertices[kept] = its.vertices[index];
+            if (has_colors)
+                info.vertex_colors[kept] = info.vertex_colors[index];
+            renumbered[index] = int(kept++);
+        }
+    its.vertices.resize(kept);
+    if (has_colors)
+        info.vertex_colors.resize(kept);
+
+    // Drop the triangles which became a line, keeping every list per triangle in step.
+    const bool faces = info.face_colors.size() == face_count, uvs = info.uvs.size() == face_count,
+               tuv = info.triangle_uvs.size() == face_count, valid = info.triangle_uvs_valid.size() == face_count,
+               files = info.triangle_texture_files.size() == face_count;
+    const bool can_drop = (faces || info.face_colors.empty()) && (uvs || info.uvs.empty()) && (tuv || info.triangle_uvs.empty()) &&
+                          (valid || info.triangle_uvs_valid.empty()) && (files || info.triangle_texture_files.empty()) &&
+                          info.uv_map_pngs.empty();
+    size_t next = 0;
+    for (size_t face = 0; face < face_count; ++face) {
+        stl_triangle_vertex_indices triangle = its.indices[face];
+        for (int corner = 0; corner < 3; ++corner)
+            triangle[corner] = renumbered[size_t(first[size_t(triangle[corner])])];
+        if (can_drop && (triangle[0] == triangle[1] || triangle[1] == triangle[2] || triangle[0] == triangle[2]))
+            continue;
+        its.indices[next] = triangle;
+        if (next != face) {
+            if (faces) info.face_colors[next] = info.face_colors[face];
+            if (uvs)   info.uvs[next] = info.uvs[face];
+            if (tuv)   info.triangle_uvs[next] = info.triangle_uvs[face];
+            if (valid) info.triangle_uvs_valid[next] = info.triangle_uvs_valid[face];
+            if (files) info.triangle_texture_files[next] = std::move(info.triangle_texture_files[face]);
+        }
+        ++next;
+    }
+    its.indices.resize(next);
+    if (faces) info.face_colors.resize(next);
+    if (uvs)   info.uvs.resize(next);
+    if (tuv)   info.triangle_uvs.resize(next);
+    if (valid) info.triangle_uvs_valid.resize(next);
+    if (files) info.triangle_texture_files.resize(next);
 }
 
 bool colorin_store_obj(const char *path, TriangleMesh *mesh)

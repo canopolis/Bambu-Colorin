@@ -295,6 +295,7 @@ bool build_mesh(const aiScene&               scene,
         color_info.face_colors.clear();
     color_info.is_single_mtl = any_material_color && used_materials.size() == 1;
 
+    colorin_weld_vertices(its, color_info);
     out_mesh = TriangleMesh(std::move(its));
     if (out_mesh.empty()) {
         message = "The file does not contain a printable triangle mesh.";
