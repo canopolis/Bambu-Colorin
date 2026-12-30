@@ -600,7 +600,6 @@ void MixedFilamentBatchDialog::apply_batch_changes()
     else
         preset_bundle->project_config.set_key_value("mixed_filament_definitions", new ConfigOptionString(serialized));
 
-    colorin_mixed_sidebar_refresh();
     colorin_mixed_remap_noop(old_mixed, num_physical, num_physical);
 
     if (auto* print_tab = wxGetApp().get_tab(Preset::TYPE_PRINT))

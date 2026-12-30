@@ -1,6 +1,7 @@
 // Bambu Colorin: Snapmaker Orca FullSpectrum 0.9.18 mixed-filament table (SidebarFilamentMenu) inside Bambu's sidebar.
 #pragma once
 #include <cstddef>
+#include <memory>
 class wxWindow;
 class wxSizer;
 class wxColour;
@@ -9,9 +10,20 @@ namespace Slic3r { namespace GUI {
 void colorin_mixed_sidebar_create(wxWindow* parent, wxSizer* sizer, const wxColour& title_bg);
 // Re-reads the mixed filament manager and redraws the table.
 void colorin_mixed_sidebar_refresh();
-// Call before the model is touched when a physical filament goes away: the recipes are renumbered and every object
-// keeps the mix it was using.
-void colorin_mixed_before_filament_delete(size_t filament_id);
+// Alive while the filaments or the mixes change. Bambu cuts every id above its own filaments and the mixes are renumbered,
+// so at the end each object, part, height range, painted face and image colour gets back the mix it was using
+// (or the closest filament when its mix is gone). deleted_filament and replacement start at 0, -1 = none.
+class ColorinMixGuard
+{
+public:
+    explicit ColorinMixGuard(int deleted_filament = -1, int replacement = -1);
+    ~ColorinMixGuard();
+    ColorinMixGuard(const ColorinMixGuard&) = delete;
+    ColorinMixGuard& operator=(const ColorinMixGuard&) = delete;
+private:
+    struct State;
+    std::unique_ptr<State> m_state;
+};
 // Orca Sidebar::delete_mixed_filament (without Orca's "transfer to" step, which Bambu lacks).
 void colorin_delete_mixed_filament(size_t mixed_index);
 // After a mixed filament edit: Bambu refreshes its filament list, then the table is redrawn.

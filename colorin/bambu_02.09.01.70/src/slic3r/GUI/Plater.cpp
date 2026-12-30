@@ -29912,6 +29912,7 @@ bool Plater::on_filament_change(size_t filament_idx)
 // BBS.
 void Plater::on_filament_count_change(size_t num_filaments)
 {
+    ColorinMixGuard colorin_guard; // Bambu Colorin: every model keeps its mix
     // only update elements in plater
     update_filament_colors_in_full_config();
     sidebar().on_filament_count_change(num_filaments);
@@ -29933,7 +29934,7 @@ void Plater::on_filament_count_change(size_t num_filaments)
 
 void Plater::on_filaments_delete(size_t num_filaments, size_t filament_id, int replace_filament_id, const std::vector<unsigned char>& is_mixed_before_delete)
 {
-    colorin_mixed_before_filament_delete(filament_id); // Bambu Colorin
+    ColorinMixGuard colorin_guard(int(filament_id), replace_filament_id); // Bambu Colorin: every model keeps its mix
 
     // only update elements in plater
     update_filament_colors_in_full_config();
