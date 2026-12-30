@@ -3,6 +3,7 @@
 #include "ColorinSidebarMixed.hpp"
 #include "SidebarFilamentMenu.hpp"
 #include "ColorinMixedFilamentDialog.hpp"
+#include "MixedColorMatchHelpers.hpp"
 #include "GUI_App.hpp"
 #include "MainFrame.hpp"
 #include "Plater.hpp"
@@ -13,6 +14,12 @@
 #include "libslic3r/MixedFilament.hpp"
 #include <wx/sizer.h>
 #include "libslic3r/Color.hpp"
+#include "libslic3r/ImageMap/Sampling.hpp"
+#include <boost/log/trivial.hpp>
+#include <wx/utils.h>
+#include <cmath>
+#include <map>
+#include <set>
 #include <algorithm>
 #include <limits>
 #include <optional>
@@ -83,8 +90,107 @@ struct ColorinMixGuard::State
     ColorinKnownIds     known;
     int                 deleted     = -1;
     int                 replacement = -1;
+    // Mixes which used a removed filament: the images printed with them get a new choice from the remaining filaments.
+    std::set<MixedFilamentStableId> affected;
+    std::set<unsigned int>          removed; // old ids of the removed filaments
     std::vector<Object> objects;
+
+    void remember_removed(const MixedFilamentManager& manager, unsigned int filament_id)
+    {
+        const std::vector<MixedFilamentDefinition> definitions = manager.mixed_filament_definitions();
+        for (const size_t index : manager.mixed_filaments_using_physical(filament_id))
+            if (index < definitions.size() && definitions[index].identity.stable_id != 0)
+                affected.insert(definitions[index].identity.stable_id);
+        removed.insert(filament_id);
+    }
 };
+
+// A filament id which survives a renumbering: the identity of a mix, or a physical filament.
+struct ColorinIdRef { MixedFilamentStableId stable_id = 0; unsigned int physical = 0; };
+// Old id -> its substitute, for one volume.
+using ColorinIdRefs = std::map<unsigned int, ColorinIdRef>;
+
+static ColorinIdRef colorin_id_ref(const MixedFilamentManager& manager, unsigned int id, size_t num_physical)
+{
+    if (id > num_physical)
+        if (const std::optional<MixedFilamentDefinition> definition = manager.mixed_filament_definition_from_id(id, num_physical))
+            return {definition->identity.stable_id, 0};
+    return {0, id};
+}
+
+static unsigned int colorin_resolve_ref(const MixedFilamentManager& manager, const ColorinIdRef& ref, size_t num_physical)
+{
+    return ref.stable_id != 0 ? manager.filament_id_from_stable_id(ref.stable_id, num_physical).value_or(0u) : ref.physical;
+}
+
+static wxColour colorin_wx_color(const RGBA& color)
+{
+    const auto channel = [&color](int i) { return (unsigned char) std::clamp(int(std::lround(color[i] * 255.f)), 0, 255); };
+    return wxColour(channel(0), channel(1), channel(2));
+}
+
+// The mixes of one image are chosen again from the remaining filaments, exactly as the import dialog does with the same method
+// and the settings saved in the image. Entries which do not depend on a removed filament stay as they are.
+static bool colorin_rematch_zone(const ImageMap::VolumeData& data, ImageMap::Zone& zone, const std::set<MixedFilamentStableId>& affected,
+                                 const std::set<unsigned int>& removed, const std::vector<std::string>& colors,
+                                 std::map<std::pair<MixedFilamentStableId, unsigned int>, ColorinIdRef>& substitutes)
+{
+    std::vector<size_t> rows;
+    for (size_t row = 0; row < zone.palette.size(); ++row) {
+        const ImageMap::PaletteEntry& entry = zone.palette[row];
+        if (entry.mixed_filament_stable_id != 0 ? affected.count(entry.mixed_filament_stable_id) != 0 : removed.count(entry.fallback_filament_id) != 0)
+            rows.emplace_back(row);
+    }
+    if (rows.empty() || colors.size() < 2)
+        return false;
+
+    const MixedFilamentManager& manager = wxGetApp().preset_bundle->mixed_filaments;
+    std::vector<ColorinIdRef>   refs;
+    if (zone.render_mode == ImageMap::RenderMode::PerimeterModulationV2) {
+        const std::vector<unsigned int> components = select_simple_pm_components(
+            colors, ImageMap::representative_source_colors(data, zone.render_mode), 0, zone.color_mix_model);
+        if (components.size() < 2)
+            return false;
+        for (const size_t row : rows) {
+            const MixedColorMatchCreationResult match = create_mixed_filament_color_match(
+                colorin_wx_color(zone.palette[row].target_color), colors, zone.minimum_component_percent, MAXIMUM_FILAMENT_NUMBER,
+                MixedColorMatchEncoding::PerimeterModulatedLayerSequence, components, zone.color_mix_model);
+            if (!match.valid || match.filament_id == 0)
+                return false;
+            refs.emplace_back(colorin_id_ref(manager, match.filament_id, colors.size()));
+        }
+        std::string list;
+        for (const unsigned int id : components)
+            list += " " + std::to_string(id);
+        BOOST_LOG_TRIVIAL(info) << "Bambu Colorin: mix chosen again after removing a filament, Simple PM uses filaments" << list;
+    } else if (zone.render_mode == ImageMap::RenderMode::AdaptiveLocalizedCycles) {
+        for (const size_t row : rows) {
+            const MixedColorMatchCreationResult match = create_mixed_filament_color_match(
+                colorin_wx_color(zone.palette[row].target_color), colors, zone.minimum_component_percent, MAXIMUM_FILAMENT_NUMBER,
+                MixedColorMatchEncoding::AdaptiveLocalizedCycles, {}, zone.color_mix_model);
+            if (!match.valid || match.filament_id == 0)
+                return false;
+            refs.emplace_back(colorin_id_ref(manager, match.filament_id, colors.size()));
+        }
+    } else {
+        std::vector<wxColour> targets;
+        for (const size_t row : rows)
+            targets.emplace_back(colorin_wx_color(zone.palette[row].target_color));
+        const NormalColorMatchPlan plan = preview_normal_color_matches(targets, colors, zone.minimum_component_percent, MAXIMUM_FILAMENT_NUMBER);
+        if (!plan.valid || plan.entries.size() != rows.size() || !commit_normal_color_match_plan(plan).valid)
+            return false;
+        for (const NormalColorMatchPlanEntry& entry : plan.entries)
+            refs.emplace_back(colorin_id_ref(manager, entry.filament_id, colors.size()));
+    }
+    for (size_t i = 0; i < rows.size(); ++i) {
+        ImageMap::PaletteEntry& entry = zone.palette[rows[i]];
+        substitutes.emplace(std::make_pair(entry.mixed_filament_stable_id, entry.mixed_filament_stable_id != 0 ? 0u : entry.fallback_filament_id), refs[i]);
+        entry.mixed_filament_stable_id = refs[i].stable_id;
+        entry.fallback_filament_id     = std::max(1u, colorin_resolve_ref(manager, refs[i], colors.size()));
+    }
+    BOOST_LOG_TRIVIAL(info) << "Bambu Colorin: " << rows.size() << " of " << zone.palette.size() << " image colours matched again";
+    return true;
+}
 
 ColorinMixGuard::ColorinMixGuard(int deleted_filament, int replacement)
 {
@@ -117,12 +223,17 @@ ColorinMixGuard::ColorinMixGuard(int deleted_filament, int replacement)
         const ConfigOptionString* saved = preset_bundle->project_config.option<ConfigOptionString>("mixed_filament_definitions");
         if (saved != nullptr && saved->value == preset_bundle->mixed_filaments.serialize_custom_entries()) {
             for (size_t id = s_known.num_physical; id > num_physical; --id)
+                m_state->remember_removed(preset_bundle->mixed_filaments, unsigned(id));
+            for (size_t id = s_known.num_physical; id > num_physical; --id)
                 preset_bundle->mixed_filaments.remove_physical_filament(unsigned(id));
             preset_bundle->project_config.set_key_value("mixed_filament_definitions",
                 new ConfigOptionString(preset_bundle->mixed_filaments.serialize_custom_entries()));
         }
     }
     if (deleted_filament >= 0 && size_t(deleted_filament) < s_known.num_physical) {
+        // "Merge with" says which filament takes its place: only a plain removal asks for a new choice.
+        if (replacement < 0)
+            m_state->remember_removed(preset_bundle->mixed_filaments, unsigned(deleted_filament) + 1);
         // The recipes are renumbered before the table is rebuilt with one filament less.
         preset_bundle->mixed_filaments.remove_physical_filament(unsigned(deleted_filament) + 1);
         preset_bundle->project_config.set_key_value("mixed_filament_definitions",
@@ -142,6 +253,90 @@ ColorinMixGuard::~ColorinMixGuard()
     if (const ConfigOptionStrings* color_opt = preset_bundle->project_config.option<ConfigOptionStrings>("filament_colour"))
         colors = color_opt->values;
     colors.resize(std::min(colors.size(), num_physical));
+
+    // The images which used a removed filament get their mixes again from the filaments that remain.
+    struct Rematched { ImageMap::VolumeData data; std::vector<char> zones; ColorinIdRefs ids; };
+    std::map<ObjectID, Rematched> rematched;
+    if (!m_state->removed.empty() && colors.size() == num_physical && num_physical >= 2) {
+        wxBusyCursor busy;
+        for (const ModelObject* object : wxGetApp().plater()->model().objects)
+            for (const ModelVolume* volume : object->volumes) {
+                const std::shared_ptr<const ImageMap::VolumeData> image = volume->image_map_data();
+                if (!image || image->empty())
+                    continue;
+                const auto depends = [this](const ImageMap::PaletteEntry& entry) {
+                    return entry.mixed_filament_stable_id != 0 ? m_state->affected.count(entry.mixed_filament_stable_id) != 0 :
+                                                                 m_state->removed.count(entry.fallback_filament_id) != 0;
+                };
+                if (std::none_of(image->zones.begin(), image->zones.end(), [&depends](const ImageMap::Zone& zone) {
+                        return std::any_of(zone.palette.begin(), zone.palette.end(), depends); }))
+                    continue;
+                Rematched                                                              result{*image, {}, {}};
+                std::map<std::pair<MixedFilamentStableId, unsigned int>, ColorinIdRef> substitutes;
+                bool                                                                   any = false;
+                for (ImageMap::Zone& zone : result.data.zones) {
+                    const bool done = colorin_rematch_zone(*image, zone, m_state->affected, m_state->removed, colors, substitutes);
+                    result.zones.emplace_back(done);
+                    any |= done;
+                }
+                if (!any)
+                    continue;
+                for (size_t old_id = 1; old_id <= m_state->known.ids.size(); ++old_id) {
+                    const MixedFilamentStableId stable_id = m_state->known.ids[old_id - 1].stable_id;
+                    const auto substitute = substitutes.find({stable_id, stable_id != 0 ? 0u : unsigned(old_id)});
+                    if (substitute != substitutes.end())
+                        result.ids.emplace(unsigned(old_id), substitute->second);
+                }
+                rematched.emplace(volume->id(), std::move(result));
+            }
+        // The replaced mixes leave the table when nothing else uses them. Hand-painted models are left alone.
+        std::set<MixedFilamentStableId> used;
+        bool                            painted = rematched.empty();
+        const auto use = [this, &used](int old_id, const ColorinIdRefs* ids) {
+            if (old_id > 0 && size_t(old_id) <= m_state->known.ids.size() && (ids == nullptr || ids->count(unsigned(old_id)) == 0))
+                used.insert(m_state->known.ids[size_t(old_id) - 1].stable_id);
+        };
+        for (const ModelObject* object : wxGetApp().plater()->model().objects) {
+            const auto saved = std::find_if(m_state->objects.begin(), m_state->objects.end(), [object](const State::Object& o) { return o.id == object->id(); });
+            if (saved == m_state->objects.end()) {
+                painted = true;
+                break;
+            }
+            const ColorinIdRefs* object_ids = nullptr;
+            for (const State::Volume& part : saved->volumes) {
+                const auto found = rematched.find(part.id);
+                if (found != rematched.end() && object_ids == nullptr)
+                    object_ids = &found->second.ids;
+                use(part.extruder, found != rematched.end() ? &found->second.ids : nullptr);
+                painted |= part.paint != nullptr;
+            }
+            use(saved->extruder, object_ids);
+            for (const int range : saved->ranges)
+                use(range, nullptr);
+            for (const ModelVolume* volume : object->volumes) {
+                const auto                                        found = rematched.find(volume->id());
+                const std::shared_ptr<const ImageMap::VolumeData> image = volume->image_map_data();
+                const std::vector<ImageMap::Zone>*                zones = found != rematched.end() ? &found->second.data.zones : image ? &image->zones : nullptr;
+                if (zones != nullptr)
+                    for (const ImageMap::Zone& zone : *zones)
+                        for (const ImageMap::PaletteEntry& entry : zone.palette)
+                            used.insert(entry.mixed_filament_stable_id);
+            }
+        }
+        if (!painted) {
+            std::vector<MixedFilamentDefinition> definitions = manager.mixed_filament_definitions(num_physical);
+            const size_t                         before      = definitions.size();
+            definitions.erase(std::remove_if(definitions.begin(), definitions.end(), [this, &used](const MixedFilamentDefinition& definition) {
+                return definition.source.kind == MixedFilamentSourceKind::Custom && !definition.source.origin_auto &&
+                       m_state->affected.count(definition.identity.stable_id) != 0 && used.count(definition.identity.stable_id) == 0;
+            }), definitions.end());
+            if (definitions.size() != before)
+                preset_bundle->mixed_filaments.set_mixed_filament_definitions(std::move(definitions), colors);
+        }
+        if (!rematched.empty())
+            preset_bundle->project_config.set_key_value("mixed_filament_definitions",
+                new ConfigOptionString(preset_bundle->mixed_filaments.serialize_custom_entries()));
+    }
     const size_t total = std::max(num_physical, manager.total_filaments(num_physical));
 
     const ColorinKnownIds now = colorin_read_ids(manager, colors, num_physical);
@@ -175,31 +370,49 @@ ColorinMixGuard::~ColorinMixGuard()
     for (size_t old_id = 1; old_id < new_ids.size(); ++old_id)
         renumbered |= new_ids[old_id] != old_id;
 
-    const auto restore = [&new_id](ModelConfig& config, int old_extruder) {
-        if (old_extruder > 0 && colorin_config_extruder(config) != new_id(old_extruder))
-            config.set("extruder", new_id(old_extruder));
+    const auto volume_ids = [&rematched](const ObjectID& id) {
+        const auto found = rematched.find(id);
+        return found != rematched.end() ? &found->second.ids : nullptr;
+    };
+    // The substitute chosen for the image of this volume, otherwise the general one.
+    const auto new_id_for = [&new_id, &manager, num_physical](const ColorinIdRefs* ids, int old_id) {
+        if (ids != nullptr && old_id > 0)
+            if (const auto found = ids->find(unsigned(old_id)); found != ids->end())
+                if (const unsigned int id = colorin_resolve_ref(manager, found->second, num_physical); id != 0)
+                    return int(id);
+        return new_id(old_id);
+    };
+    const auto restore = [&new_id_for](ModelConfig& config, int old_extruder, const ColorinIdRefs* ids) {
+        const int id = new_id_for(ids, old_extruder);
+        if (old_extruder > 0 && colorin_config_extruder(config) != id)
+            config.set("extruder", id);
     };
     for (ModelObject* object : wxGetApp().plater()->model().objects) {
         const auto saved = std::find_if(m_state->objects.begin(), m_state->objects.end(), [object](const State::Object& o) { return o.id == object->id(); });
         if (saved == m_state->objects.end())
             continue;
-        restore(object->config, saved->extruder);
+        const ColorinIdRefs* object_ids = nullptr;
+        for (const ModelVolume* volume : object->volumes)
+            if (object_ids == nullptr)
+                object_ids = volume_ids(volume->id());
+        restore(object->config, saved->extruder, object_ids);
         size_t range_index = 0;
         for (auto& range : object->layer_config_ranges)
             if (range_index < saved->ranges.size())
-                restore(range.second, saved->ranges[range_index++]);
+                restore(range.second, saved->ranges[range_index++], nullptr);
         for (ModelVolume* volume : object->volumes) {
             const auto part = std::find_if(saved->volumes.begin(), saved->volumes.end(), [volume](const State::Volume& v) { return v.id == volume->id(); });
             if (part == saved->volumes.end())
                 continue;
-            restore(volume->config, part->extruder);
+            const ColorinIdRefs* ids = volume_ids(volume->id());
+            restore(volume->config, part->extruder, ids);
             if (part->paint) {
                 if (!volume->mmu_segmentation_facets.equals(*part->paint))
                     volume->mmu_segmentation_facets.assign(*part->paint);
-                if (renumbered) {
+                if (renumbered || ids != nullptr) {
                     EnforcerBlockerStateMap states;
                     for (size_t state = 0; state < states.size(); ++state)
-                        states[state] = EnforcerBlockerType(state > 0 && state < new_ids.size() ? new_ids[state] : state);
+                        states[state] = EnforcerBlockerType(state > 0 && state < new_ids.size() ? size_t(new_id_for(ids, int(state))) : state);
                     volume->mmu_segmentation_facets.remap_enforcer_block_types(*volume, EnforcerBlockerType::ExtruderMax, states);
                 }
             }
@@ -210,15 +423,25 @@ ColorinMixGuard::~ColorinMixGuard()
             const auto lost = [&manager, num_physical](const ImageMap::PaletteEntry& entry) {
                 return entry.mixed_filament_stable_id != 0 && !manager.filament_id_from_stable_id(entry.mixed_filament_stable_id, num_physical);
             };
-            bool update = renumbered;
+            const auto again  = rematched.find(volume->id());
+            bool       update = renumbered || again != rematched.end();
             for (const ImageMap::Zone& zone : image->zones)
                 update |= std::any_of(zone.palette.begin(), zone.palette.end(), lost);
             if (!update)
                 continue;
-            ImageMap::VolumeData data = *image;
+            ImageMap::VolumeData data = again != rematched.end() ? std::move(again->second.data) : *image;
             for (ImageMap::Zone& zone : data.zones)
-                for (ImageMap::PaletteEntry& entry : zone.palette) {
-                    if (lost(entry)) {
+                for (size_t row = 0; row < zone.palette.size(); ++row) {
+                    ImageMap::PaletteEntry& entry = zone.palette[row];
+                    const size_t            index = size_t(&zone - data.zones.data());
+                    const ImageMap::PaletteEntry& before = image->zones[index].palette[row];
+                    if (again != rematched.end() && index < again->second.zones.size() && again->second.zones[index] &&
+                        (entry.mixed_filament_stable_id != before.mixed_filament_stable_id || m_state->removed.count(before.fallback_filament_id) != 0 ||
+                         m_state->affected.count(before.mixed_filament_stable_id) != 0)) {
+                        // Matched again above: a physical filament already has its new number.
+                        if (entry.mixed_filament_stable_id != 0)
+                            entry.fallback_filament_id = std::max(1u, manager.filament_id_from_stable_id(entry.mixed_filament_stable_id, num_physical).value_or(1u));
+                    } else if (lost(entry)) {
                         const unsigned int id          = colorin_closest_id(entry.target_color, now, manager);
                         entry.mixed_filament_stable_id = now.ids[id - 1].stable_id;
                         entry.fallback_filament_id     = id;
@@ -230,6 +453,8 @@ ColorinMixGuard::~ColorinMixGuard()
         }
     }
     s_known = now;
+    if (!rematched.empty())
+        colorin_mixed_sidebar_refresh();
     if (ObjectList* list = wxGetApp().obj_list())
         list->update_objects_list_filament_column(num_physical);
 }

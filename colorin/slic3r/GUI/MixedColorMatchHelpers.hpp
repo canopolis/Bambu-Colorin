@@ -260,6 +260,10 @@ AdaptiveColorMatchPreviewResult preview_adaptive_localized_color_matches(
     size_t                          max_total_filaments = MAXIMUM_FILAMENT_NUMBER,
     ImageMap::ColorMixModel         color_mix_model = ImageMap::ColorMixModel::FullSpectrumKmKs);
 
+// Bambu Colorin: filaments (1-based ids) for Simple Perimeter Modulation. requested_count 0 = automatic.
+std::vector<unsigned int> select_simple_pm_components(const std::vector<std::string>& physical_colors, const std::vector<RGBA>& targets,
+                                                      size_t requested_count, ImageMap::ColorMixModel mix_model);
+
 // ---- display context helpers ----
 MixedFilamentDisplayContext build_mixed_filament_display_context(
     const std::vector<std::string> &physical_colors);

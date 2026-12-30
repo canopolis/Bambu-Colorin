@@ -2631,57 +2631,13 @@ std::vector<unsigned int> ObjColorPanel::simple_pm_component_ids() const
     for (const wxColour& color : m_colours)
         physical_colors.emplace_back(color.GetAsString(wxC2S_HTML_SYNTAX).ToStdString());
 
-    const MixedFilamentDisplayContext               context = build_mixed_filament_display_context(physical_colors);
-    std::vector<ImageMap::ContinuousColorComponent> components;
-    components.reserve(m_colours.size());
-    for (size_t index = 0; index < m_colours.size(); ++index) {
-        ImageMap::ContinuousColorComponent component;
-        component.color_hex = physical_colors[index];
-        if (index < context.physical_tds.size() && std::isfinite(context.physical_tds[index]) && context.physical_tds[index] > 0.0)
-            component.transmission_distance_mm = context.physical_tds[index];
-        if (index < context.physical_material_ids.size() && !context.physical_material_ids[index].empty())
-            component.material_id = context.physical_material_ids[index];
-        components.emplace_back(std::move(component));
-    }
-
     const std::vector<wxColour>& source_colors = !m_source_spectrum_colours.empty() ? m_source_spectrum_colours : m_cluster_colours;
     std::vector<RGBA>            targets;
     targets.reserve(source_colors.size());
     for (const wxColour& color : source_colors)
         targets.emplace_back(convert_to_rgba(color));
-
-    // The dialog asks for this list on every refresh: keep the last answer while nothing changed.
-    const size_t requested_count = size_t(std::max(0, simple_pm_requested_filament_count()));
-    const auto   mix_model       = color_mix_model(selected_image_map_color_mix_model());
-    // Printers with one toolhead per filament say how many they have in their profile (P3C: 7, H3C: 9).
-    size_t toolheads = 0;
-    if (wxGetApp().preset_bundle != nullptr) {
-        const DynamicPrintConfig& printer = wxGetApp().preset_bundle->printers.get_edited_preset().config;
-        const ConfigOptionBool*   per_filament = printer.option<ConfigOptionBool>("handle_hotend_as_extruder");
-        const auto*               counts       = printer.option<ConfigOptionIntsNullable>("extruder_max_nozzle_count");
-        if (per_filament != nullptr && per_filament->value && counts != nullptr)
-            for (size_t index = 0; index < counts->values.size(); ++index)
-                if (!counts->is_nil(index) && counts->values[index] > 0)
-                    toolheads += size_t(counts->values[index]);
-    }
-    std::string  key = std::to_string(requested_count) + "|" + std::to_string(int(mix_model)) + "|" + std::to_string(toolheads);
-    for (const ImageMap::ContinuousColorComponent& component : components)
-        key += "|" + component.color_hex + "," + component.material_id.value_or("") + "," +
-               std::to_string(component.transmission_distance_mm.value_or(0.0));
-    for (const wxColour& color : source_colors)
-        key += "|" + std::to_string(color.GetRGBA());
-    static std::string         cached_key;
-    static std::vector<size_t> cached_selection;
-    if (cached_key != key) {
-        cached_selection = ImageMap::select_continuous_color_components(components, targets, requested_count, mix_model, toolheads);
-        cached_key       = key;
-    }
-    const std::vector<size_t>& selected = cached_selection;
-    std::vector<unsigned int> component_ids;
-    component_ids.reserve(selected.size());
-    for (const size_t component_index : selected)
-        component_ids.emplace_back(unsigned(component_index + 1));
-    return component_ids;
+    return select_simple_pm_components(physical_colors, targets, size_t(std::max(0, simple_pm_requested_filament_count())),
+                                       color_mix_model(selected_image_map_color_mix_model()));
 }
 
 void ObjColorPanel::update_simple_pm_filament_selection_hint()

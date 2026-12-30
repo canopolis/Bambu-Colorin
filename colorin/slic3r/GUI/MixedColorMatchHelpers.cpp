@@ -1485,6 +1485,60 @@ MixedColorMatchCreationResult create_mixed_filament_color_match(const wxColour& 
     return result;
 }
 
+// Bambu Colorin: the filaments which Simple Perimeter Modulation uses for some source colours (1-based ids). Shared by the import
+// dialog and by the new choice after a filament is removed. requested_count 0 = automatic.
+std::vector<unsigned int> select_simple_pm_components(const std::vector<std::string>& physical_colors, const std::vector<RGBA>& targets,
+                                                      size_t requested_count, ImageMap::ColorMixModel mix_model)
+{
+    if (physical_colors.size() < 2)
+        return {};
+
+    const MixedFilamentDisplayContext               context = build_mixed_filament_display_context(physical_colors);
+    std::vector<ImageMap::ContinuousColorComponent> components;
+    components.reserve(physical_colors.size());
+    for (size_t index = 0; index < physical_colors.size(); ++index) {
+        ImageMap::ContinuousColorComponent component;
+        component.color_hex = physical_colors[index];
+        if (index < context.physical_tds.size() && std::isfinite(context.physical_tds[index]) && context.physical_tds[index] > 0.0)
+            component.transmission_distance_mm = context.physical_tds[index];
+        if (index < context.physical_material_ids.size() && !context.physical_material_ids[index].empty())
+            component.material_id = context.physical_material_ids[index];
+        components.emplace_back(std::move(component));
+    }
+
+    // The dialog asks for this list on every refresh: keep the last answer while nothing changed.
+    // Printers with one toolhead per filament say how many they have in their profile (P3C: 7, H3C: 9).
+    size_t toolheads = 0;
+    if (wxGetApp().preset_bundle != nullptr) {
+        const DynamicPrintConfig& printer = wxGetApp().preset_bundle->printers.get_edited_preset().config;
+        const ConfigOptionBool*   per_filament = printer.option<ConfigOptionBool>("handle_hotend_as_extruder");
+        const auto*               counts       = printer.option<ConfigOptionIntsNullable>("extruder_max_nozzle_count");
+        if (per_filament != nullptr && per_filament->value && counts != nullptr)
+            for (size_t index = 0; index < counts->values.size(); ++index)
+                if (!counts->is_nil(index) && counts->values[index] > 0)
+                    toolheads += size_t(counts->values[index]);
+    }
+    std::string  key = std::to_string(requested_count) + "|" + std::to_string(int(mix_model)) + "|" + std::to_string(toolheads);
+    for (const ImageMap::ContinuousColorComponent& component : components)
+        key += "|" + component.color_hex + "," + component.material_id.value_or("") + "," +
+               std::to_string(component.transmission_distance_mm.value_or(0.0));
+    for (const RGBA& color : targets)
+        for (int channel = 0; channel < 3; ++channel)
+            key += "|" + std::to_string(int(std::lround(color[channel] * 255.f)));
+    static std::string         cached_key;
+    static std::vector<size_t> cached_selection;
+    if (cached_key != key) {
+        cached_selection = ImageMap::select_continuous_color_components(components, targets, requested_count, mix_model, toolheads);
+        cached_key       = key;
+    }
+    const std::vector<size_t>& selected = cached_selection;
+    std::vector<unsigned int> component_ids;
+    component_ids.reserve(selected.size());
+    for (const size_t component_index : selected)
+        component_ids.emplace_back(unsigned(component_index + 1));
+    return component_ids;
+}
+
 NormalColorMatchPlan preview_normal_color_matches(const std::vector<wxColour>&    target_colors,
                                                    const std::vector<std::string>& physical_colors,
                                                    int                             min_component_percent,
