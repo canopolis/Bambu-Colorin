@@ -400,6 +400,44 @@ std::optional<ContinuousColorCandidate> ContinuousColorSolver::candidate(size_t 
     return candidate;
 }
 
+std::vector<std::pair<float, float>> ContinuousColorSolver::subset_errors(const std::vector<RGBA>& targets) const
+{
+    if (!valid() || targets.empty() || component_count() > 16)
+        return {};
+
+    const size_t components = component_count();
+    const size_t candidates = candidate_count();
+    const size_t masks      = size_t(1) << components;
+    std::vector<uint32_t> candidate_masks(candidates, 0);
+    for (size_t index = 0; index < candidates; ++index)
+        for (size_t component = 0; component < components; ++component)
+            if (m_impl->weights[index * components + component] > 0.f)
+                candidate_masks[index] |= uint32_t(1) << component;
+
+    std::vector<std::pair<float, float>> result(masks, {0.f, 0.f});
+    std::vector<float>                   best(masks);
+    for (const RGBA& target_color : targets) {
+        const std::array<float, 3> target       = oklab_from_srgb({target_color[0], target_color[1], target_color[2]});
+        const std::array<float, 3> axis_weights = perceptual_axis_weights(target);
+        std::fill(best.begin(), best.end(), std::numeric_limits<float>::max());
+        for (size_t index = 0; index < candidates; ++index) {
+            float& value = best[candidate_masks[index]];
+            value        = std::min(value, m_impl->candidate_error(index, target, axis_weights));
+        }
+        // A subset can print everything its own subsets can.
+        for (size_t component = 0; component < components; ++component)
+            for (size_t mask = 0; mask < masks; ++mask)
+                if (mask & (size_t(1) << component))
+                    best[mask] = std::min(best[mask], best[mask ^ (size_t(1) << component)]);
+        for (size_t mask = 1; mask < masks; ++mask) {
+            const float error = std::sqrt(best[mask]);
+            result[mask].first += error / float(targets.size());
+            result[mask].second = std::max(result[mask].second, error);
+        }
+    }
+    return result;
+}
+
 std::vector<double> compact_modulation_weights(std::vector<double> weights)
 {
     double maximum = 0.0;
@@ -753,10 +791,15 @@ std::vector<size_t> select_continuous_color_components(const std::vector<Continu
     // threshold. Removing one changes the printable gamut: a neutral texture
     // background then turns into visible CMY/RGB layer stripes. Explicit
     // component counts still rank the palette by source relevance below.
-    if (automatic) {
+    // Bambu Colorin: with more than four filaments the cycle gets long (visible stripes) and its ratios coarse. Compare
+    // every combination against the colours of the model and keep the smallest one that is practically as good as using
+    // all of them. Neutral, black and white stay whenever the model needs them, because leaving them out raises the error.
+    if (automatic && (pool.size() <= 4 || representative_colors.empty())) {
         std::sort(pool.begin(), pool.end());
         return pool;
     }
+    if (automatic)
+        std::sort(pool.begin(), pool.end());
 
     std::vector<ContinuousColorComponent> solver_components;
     solver_components.reserve(pool.size());
@@ -767,6 +810,35 @@ std::vector<size_t> select_continuous_color_components(const std::vector<Continu
     if (!solver.valid()) {
         pool.resize(requested_count == 0 ? std::min<size_t>(2, pool.size()) : std::min(requested_count, pool.size()));
         std::sort(pool.begin(), pool.end());
+        return pool;
+    }
+
+    if (automatic) {
+        constexpr float MEAN_TOLERANCE  = 0.008f;
+        constexpr float WORST_TOLERANCE = 0.04f;
+        const std::vector<std::pair<float, float>> errors = solver.subset_errors(representative_colors);
+        if (errors.empty())
+            return pool;
+        const std::pair<float, float> reference = errors.back();
+        for (size_t count = 2; count < pool.size(); ++count) {
+            size_t best_mask = 0;
+            for (size_t mask = 1; mask < errors.size(); ++mask) {
+                size_t bits = 0;
+                for (size_t value = mask; value != 0; value &= value - 1)
+                    ++bits;
+                if (bits == count && errors[mask].first <= reference.first + MEAN_TOLERANCE &&
+                    errors[mask].second <= reference.second + WORST_TOLERANCE &&
+                    (best_mask == 0 || errors[mask].first < errors[best_mask].first))
+                    best_mask = mask;
+            }
+            if (best_mask != 0) {
+                std::vector<size_t> chosen;
+                for (size_t index = 0; index < pool.size(); ++index)
+                    if (best_mask & (size_t(1) << index))
+                        chosen.emplace_back(pool[index]);
+                return chosen;
+            }
+        }
         return pool;
     }
 

@@ -19,7 +19,9 @@ static constexpr size_t MAXIMUM_EXTRUDER_NUMBER = 64;
 #endif
 #ifndef COLORIN_MAXIMUM_FILAMENT_NUMBER
 #define COLORIN_MAXIMUM_FILAMENT_NUMBER
-static constexpr size_t MAXIMUM_FILAMENT_NUMBER = 255;
+// Bambu paints at most 96 ids (32 physical + 64 virtual, see EnforcerBlockerType); Orca allows 255. Colours over the
+// limit were lost while slicing, so the mixing code must never go past it.
+static constexpr size_t MAXIMUM_FILAMENT_NUMBER = 96;
 #endif
 
 

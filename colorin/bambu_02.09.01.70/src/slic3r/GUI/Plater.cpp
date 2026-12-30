@@ -13803,6 +13803,24 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
                 PartPlateList& plate_list = this->partplate_list;
                 for (size_t plate_id = 0; plate_id < plate_list.get_plate_list().size(); ++plate_id)
                     init_wipe_tower_placed_flag(*plate_list.get_plate((int)plate_id));
+                // Bambu Colorin: projects made for another printer (Orca, Snapmaker U1) bring a tower position that may not
+                // fit this bed, which made the plate red. Let the first reload seat such a tower by itself.
+                {
+                    const DynamicPrintConfig  colorin_cfg = wxGetApp().preset_bundle->full_config();
+                    const ConfigOptionFloats* tower_x     = colorin_cfg.option<ConfigOptionFloats>("wipe_tower_x");
+                    const ConfigOptionFloats* tower_y     = colorin_cfg.option<ConfigOptionFloats>("wipe_tower_y");
+                    const int                 nozzles     = wxGetApp().preset_bundle->get_printer_extruder_count();
+                    for (int plate_id = 0; tower_x && tower_y && plate_id < (int) plate_list.get_plate_list().size(); ++plate_id) {
+                        PartPlate* plate = plate_list.get_plate(plate_id);
+                        if (!plate->is_wipe_tower_placed() || plate_id >= (int) tower_x->values.size() || plate_id >= (int) tower_y->values.size())
+                            continue;
+                        Vec3d inside_pos = Vec3d::Zero(), tower_size = Vec3d::Zero();
+                        plate->estimate_wipe_tower_polygon(colorin_cfg, plate_id, inside_pos, tower_size, nozzles, 0, false);
+                        if (tower_size.x() > EPSILON && (std::abs(inside_pos.x() - tower_x->values[plate_id]) > 0.5 ||
+                                                         std::abs(inside_pos.y() - tower_y->values[plate_id]) > 0.5))
+                            plate->set_wipe_tower_placed(false);
+                    }
+                }
                 this->q->m_loading_project = false;
             }
             wxString msg = wxString::Format(_L("Loading file: %s"), from_path(real_filename));

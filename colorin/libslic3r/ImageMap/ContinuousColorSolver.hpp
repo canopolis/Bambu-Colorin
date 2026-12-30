@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace Slic3r::ImageMap {
@@ -68,6 +69,9 @@ public:
     // Predict the physical appearance of an already reconstructed exposure
     // vector. This is used by the viewport after Gaussian/path filtering.
     std::optional<RGBA> predict_weights(const std::vector<double>& weights) const;
+    // Bambu Colorin: how well every subset of the components can print the given colours. Indexed by the bit mask of the
+    // subset; first = mean perceptual error, second = worst one. Empty when the solver is not valid.
+    std::vector<std::pair<float, float>> subset_errors(const std::vector<RGBA>& targets) const;
 
 private:
     struct Impl;
@@ -121,8 +125,10 @@ size_t continuous_color_solver_candidate_count(size_t component_count, int total
 size_t continuous_color_solver_max_component_count();
 
 // Selects the physical components used by the shared perimeter cadence.
-// requested_count == 0 preserves every physical component supported by the
-// solver, matching ImageMap's default component cadence. Otherwise exactly
+// requested_count == 0 keeps every component when up to four are loaded, as in
+// Orca. With more filaments loaded (P3C: 7, H3C: 9) it keeps the smallest set
+// which prints the colours of the model practically as well as all of them:
+// every component left out shortens the layer cycle. Otherwise exactly
 // that many source-relevant components are returned (within solver limits).
 // Returned indices are zero-based and sorted in physical-filament order.
 std::vector<size_t> select_continuous_color_components(const std::vector<ContinuousColorComponent>& components,

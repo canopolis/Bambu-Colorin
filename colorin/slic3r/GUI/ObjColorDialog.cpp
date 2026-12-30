@@ -29,6 +29,7 @@
 #include "libslic3r/ColorinObjColorUtils.hpp"
 #include "libslic3r/ImageMap/ContinuousColorSolver.hpp"
 #include "libslic3r/ImageMap/Sampling.hpp"
+#include "libslic3r/PresetBundle.hpp"
 #include "MixedColorMatchHelpers.hpp"
 
 using namespace Slic3r;
@@ -745,7 +746,8 @@ ObjColorPanel::ObjColorPanel(wxWindow*                       parent,
             m_simple_pm_filament_count_choice->Append(wxString::Format(_L("%d filaments"), int(count)));
         m_simple_pm_filament_count_choice->SetSelection(k_simple_pm_automatic_choice);
         m_simple_pm_filament_count_choice->SetToolTip(
-            _L("Automatic keeps every physical filament supported by Simple PM so the complete texture gamut remains printable. Manual "
+            _L("Automatic compares every combination of the loaded filaments with the colors of the model and uses the one that matches "
+               "them best with the shortest layer cycle. Manual "
                "selection uses exactly the swatches you select. Choosing a number selects that many filaments automatically."));
         count_row->Add(m_simple_pm_filament_count_choice, 1, wxALIGN_CENTER_VERTICAL);
         phys_card_sizer->Add(count_row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(6));
@@ -1557,7 +1559,12 @@ void ObjColorPanel::update_quantized_button_states()
 
 int ObjColorPanel::max_quantized_color_count() const
 {
-    return std::max(1, std::min(k_max_quantized_color_count, m_input_colors_size));
+    // Bambu Colorin: never ask for more colours than the ids still free (loaded filaments and existing mixes use some).
+    size_t used = m_colours.size();
+    if (wxGetApp().preset_bundle != nullptr)
+        used = std::max(used, wxGetApp().preset_bundle->mixed_filaments.total_filaments(m_colours.size()));
+    const int available = k_max_printable_filament_id - int(used);
+    return std::max(1, std::min({k_max_quantized_color_count, m_input_colors_size, std::max(1, available)}));
 }
 
 void ObjColorPanel::update_quantization_accuracy_warning()
@@ -2214,7 +2221,7 @@ bool ObjColorPanel::update_filament_ids()
             return false;
         if (!match.valid || match.filament_id == 0 || match.filament_id > unsigned(k_max_printable_filament_id)) {
             if (m_warning_text)
-                m_warning_text->SetLabelText(_L("Unable to create a shared layer-sequence color within the 255 printable filament IDs."));
+                m_warning_text->SetLabelText(_L("Unable to create a shared layer-sequence color within the 96 printable filament IDs."));
             return false;
         }
         const unsigned char cadence_filament_id = static_cast<unsigned char>(match.filament_id);
@@ -2230,7 +2237,7 @@ bool ObjColorPanel::update_filament_ids()
     if (m_is_image_map && uses_adaptive_local_cycles_image_map() && !adaptive_cycle_mixes_ready()) {
         if (m_warning_text)
             m_warning_text->SetLabelText(
-                _L("Unable to generate every adaptive cycle within the 255 printable filament IDs. Reduce the adaptive color region count."));
+                _L("Unable to generate every adaptive cycle within the 96 printable filament IDs. Reduce the adaptive color region count."));
         return false;
     }
 
@@ -2467,7 +2474,7 @@ void ObjColorPanel::update_image_map_mode_ui()
             m_adaptive_warning_text->SetLabelText(_L("Unable to preview the adaptive region-to-cycle mapping."));
         } else if (!adaptive_cycle_mixes_ready()) {
             m_adaptive_warning_text->SetLabelText(
-                _L("Unable to generate every adaptive cycle within the 255 printable filament IDs. Reduce the adaptive color region count."));
+                _L("Unable to generate every adaptive cycle within the 96 printable filament IDs. Reduce the adaptive color region count."));
         } else {
             wxString summary = wxString::Format(
                 _L("%llu adaptive color regions map to %llu unique mixed-filament cycles"),
@@ -2643,9 +2650,22 @@ std::vector<unsigned int> ObjColorPanel::simple_pm_component_ids() const
     for (const wxColour& color : source_colors)
         targets.emplace_back(convert_to_rgba(color));
 
-    const std::vector<size_t> selected =
-        ImageMap::select_continuous_color_components(components, targets, size_t(std::max(0, simple_pm_requested_filament_count())),
-                                                     color_mix_model(selected_image_map_color_mix_model()));
+    // The dialog asks for this list on every refresh: keep the last answer while nothing changed.
+    const size_t requested_count = size_t(std::max(0, simple_pm_requested_filament_count()));
+    const auto   mix_model       = color_mix_model(selected_image_map_color_mix_model());
+    std::string  key = std::to_string(requested_count) + "|" + std::to_string(int(mix_model));
+    for (const ImageMap::ContinuousColorComponent& component : components)
+        key += "|" + component.color_hex + "," + component.material_id.value_or("") + "," +
+               std::to_string(component.transmission_distance_mm.value_or(0.0));
+    for (const wxColour& color : source_colors)
+        key += "|" + std::to_string(color.GetRGBA());
+    static std::string         cached_key;
+    static std::vector<size_t> cached_selection;
+    if (cached_key != key) {
+        cached_selection = ImageMap::select_continuous_color_components(components, targets, requested_count, mix_model);
+        cached_key       = key;
+    }
+    const std::vector<size_t>& selected = cached_selection;
     std::vector<unsigned int> component_ids;
     component_ids.reserve(selected.size());
     for (const size_t component_index : selected)
@@ -2969,7 +2989,7 @@ void ObjColorPanel::deal_add_btn()
             const int selection = append_new_filament_color_option(target_colors[cycle.target_indices.front()]);
             if (selection == 0) {
                 if (m_warning_text)
-                    m_warning_text->SetLabelText(_L("The adaptive cycles would exceed the 255 printable filament IDs."));
+                    m_warning_text->SetLabelText(_L("The adaptive cycles would exceed the 96 printable filament IDs."));
                 return;
             }
             cycle_selections.emplace(cycle.filament_id, selection);
@@ -3003,7 +3023,7 @@ void ObjColorPanel::deal_add_btn()
     }
     if (is_exceed) {
         if (m_warning_text)
-            m_warning_text->SetLabelText(_L("Some colors could not be generated within the 255 printable filament IDs."));
+            m_warning_text->SetLabelText(_L("Some colors could not be generated within the 96 printable filament IDs."));
         return;
     }
     for (size_t i = 0; i < m_cluster_colours.size() && i < appended_selections.size(); i++)
