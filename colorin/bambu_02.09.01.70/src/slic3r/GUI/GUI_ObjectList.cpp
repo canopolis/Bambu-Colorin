@@ -7426,7 +7426,8 @@ void ObjectList::set_extruder_for_selected_items(const int extruder)
 {
     // BBS: check extruder id
     std::vector<std::string> colors = wxGetApp().plater()->get_extruder_colors_from_plater_config();
-    if (extruder > colors.size())
+    // Bambu Colorin: the ids after the physical filaments are the mixes.
+    if (extruder > 0 && size_t(extruder) > std::max(colors.size(), wxGetApp().preset_bundle->mixed_filaments.total_filaments(colors.size())))
         return;
 
     wxDataViewItemArray sels;

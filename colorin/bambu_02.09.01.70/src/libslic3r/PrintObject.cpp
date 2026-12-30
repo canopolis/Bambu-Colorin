@@ -1508,6 +1508,7 @@ FillLightning::GeneratorPtr PrintObject::prepare_lightning_infill_data()
 
 void PrintObject::clear_layers()
 {
+    this->clear_local_z_plan(); // Bambu Colorin
     if (!m_shared_object) {
         for (Layer *l : m_layers)
             delete l;

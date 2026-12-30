@@ -1,4 +1,5 @@
 #include "MixedFilament.hpp" // Bambu Colorin
+#include "ColorinLocalZPlan.hpp" // Bambu Colorin
 #include "AdaptiveLayerMerge.hpp"
 #include "ElephantFootCompensation.hpp"
 #include "I18N.hpp"
@@ -1856,6 +1857,7 @@ static inline void apply_mm_segmentation(PrintObject &print_object, ThrowOnCance
     std::vector<std::vector<ExPolygons>> segmentation = multi_material_segmentation_by_painting(print_object, throw_on_cancel);
     assert(segmentation.size() == print_object.layer_count());
     normalize_mm_segmentation_to_layer_bands(print_object, segmentation, throw_on_cancel);
+    colorin_build_local_z_plan(print_object, segmentation, throw_on_cancel); // Bambu Colorin
     tbb::parallel_for(
         tbb::blocked_range<size_t>(0, segmentation.size(), std::max(segmentation.size() / 128, size_t(1))),
         [&print_object, &segmentation, throw_on_cancel](const tbb::blocked_range<size_t> &range) {
@@ -2246,6 +2248,8 @@ void PrintObject::slice_volumes(long long *region_split_ms_out, long long *mm_se
         if (m_print->m_slice_time)
             (*m_print->m_slice_time)[TIME_MM_SEGMENT_2D] += mm_segment_elapsed;
     }
+
+    colorin_build_local_z_plan(*this, {}, [print]() { print->throw_if_canceled(); }); // Bambu Colorin: objects printed whole with one mix
 
      // Is any ModelVolume fuzzy skin painted?
     if (this->model_object()->is_fuzzy_skin_painted()) {

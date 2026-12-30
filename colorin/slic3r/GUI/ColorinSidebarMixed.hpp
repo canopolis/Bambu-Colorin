@@ -2,6 +2,9 @@
 #pragma once
 #include <cstddef>
 #include <memory>
+#include <vector>
+#include <wx/string.h>
+class wxBitmap;
 class wxWindow;
 class wxSizer;
 class wxColour;
@@ -24,6 +27,11 @@ private:
     struct State;
     std::unique_ptr<State> m_state;
 };
+// The mixes as choices for an object: id (after the physical filaments), name and icon.
+struct ColorinMixOption { int id; wxString name; wxBitmap* bitmap; };
+std::vector<ColorinMixOption> colorin_mix_options();
+// Icon of a mix for the object list; nullptr when the id is not a mix.
+wxBitmap* colorin_mix_icon(int filament_id);
 // Orca Sidebar::delete_mixed_filament (without Orca's "transfer to" step, which Bambu lacks).
 void colorin_delete_mixed_filament(size_t mixed_index);
 // After a mixed filament edit: Bambu refreshes its filament list, then the table is redrawn.

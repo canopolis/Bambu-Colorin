@@ -4,6 +4,9 @@
 #include "SidebarFilamentMenu.hpp"
 #include "ColorinMixedFilamentDialog.hpp"
 #include "MixedColorMatchHelpers.hpp"
+#include "MixedFilamentBadge.hpp"
+#include "I18N.hpp"
+#include "libslic3r/MixedFilament/ColorNames.hpp"
 #include "GUI_App.hpp"
 #include "MainFrame.hpp"
 #include "Plater.hpp"
@@ -471,6 +474,62 @@ static std::vector<std::pair<std::string, std::string>> colorin_physical_filamen
     for (size_t i = 0; i < physical_colors.size(); ++i)
         physical_filaments.emplace_back(physical_colors[i], i < physical_names.size() ? physical_names[i] : std::string());
     return physical_filaments;
+}
+
+static wxBitmap* colorin_mix_bitmap(const MixedFilamentLegacyRow& row, const MixedFilamentDisplayContext& context, size_t index, bool wide)
+{
+    const double em = wxGetApp().em_unit();
+    return create_mixed_filament_menu_bitmap(row, context, int(std::lround((wide ? 4.4 : 2.0) * em)), int(std::lround(2.0 * em)),
+                                             wxString(mixed_filament_index_to_letter(index)));
+}
+
+static MixedFilamentDisplayContext colorin_display_context()
+{
+    std::vector<std::string> colors;
+    for (const auto& filament : colorin_physical_filaments())
+        colors.emplace_back(filament.first);
+    return build_mixed_filament_display_context(colors);
+}
+
+std::vector<ColorinMixOption> colorin_mix_options()
+{
+    std::vector<ColorinMixOption> options;
+    const PresetBundle*           preset_bundle = wxGetApp().preset_bundle;
+    if (preset_bundle == nullptr)
+        return options;
+    const MixedFilamentDisplayContext context = colorin_display_context();
+    const size_t                      num_physical = preset_bundle->filament_presets.size();
+    size_t                            index        = 0;
+    for (const MixedFilamentLegacyRow& row : preset_bundle->mixed_filaments.mixed_filament_legacy_rows()) {
+        const MixedFilamentDefinition definition = mixed_filament_definition_from_legacy_row(row, num_physical);
+        if (definition.visibility.tombstoned)
+            continue;
+        const std::string letter = mixed_filament_index_to_letter(index);
+        const std::string name   = ColorNames::mixed_filament_name(definition, context.physical_material_types, context.physical_colors);
+        wxString          label  = wxString(letter) + "  " + (name.empty() ? _L("Mixed Filament") : wxString::FromUTF8(name));
+        label.Replace("&", "&&");
+        if (const std::string parts = ColorNames::mf_components(definition); !parts.empty())
+            label << "\t" << wxString::FromUTF8(parts);
+        options.push_back({int(num_physical + index + 1), label, colorin_mix_bitmap(row, context, index, false)});
+        ++index;
+    }
+    return options;
+}
+
+wxBitmap* colorin_mix_icon(int filament_id)
+{
+    const PresetBundle* preset_bundle = wxGetApp().preset_bundle;
+    if (preset_bundle == nullptr || filament_id <= int(preset_bundle->filament_presets.size()))
+        return nullptr;
+    const size_t num_physical = preset_bundle->filament_presets.size();
+    size_t       index        = 0;
+    for (const MixedFilamentLegacyRow& row : preset_bundle->mixed_filaments.mixed_filament_legacy_rows()) {
+        if (mixed_filament_definition_from_legacy_row(row, num_physical).visibility.tombstoned)
+            continue;
+        if (int(num_physical + ++index) == filament_id)
+            return colorin_mix_bitmap(row, colorin_display_context(), index - 1, true);
+    }
+    return nullptr;
 }
 
 static void colorin_persist_mixed(PresetBundle& pb, size_t num_physical)

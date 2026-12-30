@@ -2126,6 +2126,9 @@ void  PrintObject::copy_layers_from_shared_object()
         BOOST_LOG_TRIVIAL(info) << boost::format("this=%1%, copied layers from object %2%")%this%m_shared_object;
         m_layers = m_shared_object->layers();
         m_support_layers = m_shared_object->support_layers();
+        // Bambu Colorin: identical objects share the Local-Z plan too.
+        m_local_z_intervals     = m_shared_object->local_z_intervals();
+        m_local_z_sublayer_plan = m_shared_object->local_z_sublayer_plan();
 
         firstLayerObjSliceByVolume = m_shared_object->firstLayerObjSlice();
         firstLayerObjSliceByGroups = m_shared_object->firstLayerObjGroups();

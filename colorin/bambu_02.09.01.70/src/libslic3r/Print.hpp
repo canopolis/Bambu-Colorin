@@ -101,6 +101,53 @@ struct groupedVolumeSlices
     ExPolygons              slices;
 };
 
+// Bambu Colorin (Orca FullSpectrum 0.9.18)
+// Phase A local-Z dithering planner cache.
+struct LocalZInterval
+{
+    size_t layer_id { 0 };
+    double z_lo { 0.0 };
+    double z_hi { 0.0 };
+    double base_height { 0.0 };
+    double sublayer_height { 0.0 };
+    bool   has_mixed_paint { false };
+    bool   independent_layer_height { false };
+    size_t first_sublayer_idx { 0 };
+    size_t sublayer_count { 0 };
+    ExPolygons managed_masks;
+};
+
+struct SubLayerPlan
+{
+    size_t layer_id { 0 };
+    size_t pass_index { 0 };
+    bool   split_interval { false };
+    bool   external_perimeters_only { false };
+    double z_lo { 0.0 };
+    double z_hi { 0.0 };
+    double print_z { 0.0 };
+    double flow_height { 0.0 };
+    size_t dependency_group { 0 };
+    size_t dependency_order { 0 };
+    // Adaptive Local-Z keeps the authored XY perimeter and uses this pass
+    // metadata to derive a continuously varying physical Z and bead height at
+    // G-code time. Other Local-Z modes remain ordinary constant-Z sublayers.
+    bool                      adaptive_nonplanar { false };
+    size_t                    adaptive_component_index { 0 };
+    std::vector<unsigned int> adaptive_component_ids;
+    std::vector<int>          adaptive_component_weights;
+    // A strict N-component adaptive cadence owns N nominal layer heights.
+    // Every component is emitted once, on successive nominal layers, while
+    // these bounds keep all locally varying component thicknesses on the same
+    // fixed-height cadence cycle.
+    double                    adaptive_cycle_z_lo { 0.0 };
+    double                    adaptive_cycle_z_hi { 0.0 };
+    double                    adaptive_sample_z { 0.0 };
+    std::vector<ExPolygons> painted_masks_by_extruder;
+    std::vector<ExPolygons> fixed_painted_masks_by_extruder;
+    ExPolygons              base_masks;
+};
+
 enum SupportNecessaryType {
     NoNeedSupp=0,
     SharpTail,
@@ -507,6 +554,20 @@ public:
     std::shared_ptr<TreeSupportData> alloc_tree_support_preview_cache();
     void clear_tree_support_preview_cache() { m_tree_support_preview_cache.reset(); }
 
+    // Bambu Colorin (Orca FullSpectrum 0.9.18)
+    const std::vector<LocalZInterval>& local_z_intervals() const { return m_local_z_intervals; }
+    const std::vector<SubLayerPlan>&   local_z_sublayer_plan() const { return m_local_z_sublayer_plan; }
+    void                                set_local_z_plan(std::vector<LocalZInterval> intervals, std::vector<SubLayerPlan> sublayers)
+    {
+        m_local_z_intervals = std::move(intervals);
+        m_local_z_sublayer_plan = std::move(sublayers);
+    }
+    void                                clear_local_z_plan()
+    {
+        m_local_z_intervals.clear();
+        m_local_z_sublayer_plan.clear();
+    }
+
     size_t          support_layer_count() const { return m_support_layers.size(); }
     void            clear_support_layers();
     SupportLayer*   get_support_layer(int idx) { return idx<m_support_layers.size()? m_support_layers[idx]:nullptr; }
@@ -701,6 +762,8 @@ private:
     SlicingParameters                       m_slicing_params;
     LayerPtrs                               m_layers;
     SupportLayerPtrs                        m_support_layers;
+    std::vector<LocalZInterval>             m_local_z_intervals;     // Bambu Colorin
+    std::vector<SubLayerPlan>               m_local_z_sublayer_plan; // Bambu Colorin
     SupportStageTimes                       m_support_stage_times;
     // BBS
     std::shared_ptr<TreeSupportData>        m_tree_support_preview_cache;

@@ -2284,7 +2284,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                 verify_update_print_object_regions(
                     print_object.model_object()->volumes,
                     m_default_region_config,
-                    num_extruders ,
+                    colorin_num_total_filaments, // Bambu Colorin: an object may print whole with a mix
                     painting_extruders,
                     *print_object_regions,
                     [it_print_object, it_print_object_end, &update_apply_status](const PrintRegionConfig &old_config, const PrintRegionConfig &new_config, const t_config_option_keys &diff_keys) {
@@ -2322,7 +2322,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                         for (const ModelVolume *mv : model_object.volumes) {
                             if (! mv->is_model_part()) continue;
                             PrintRegionConfig vol_cfg = region_config_from_model_volume(
-                                m_default_region_config, range_cfg, *mv, num_extruders, print_variant_index);
+                                m_default_region_config, range_cfg, *mv, colorin_num_total_filaments, print_variant_index);
                             for (unsigned int s1 : { (unsigned int)vol_cfg.wall_filament.value,
                                                      (unsigned int)vol_cfg.sparse_infill_filament.value,
                                                      (unsigned int)vol_cfg.solid_infill_filament.value }) {
@@ -2336,7 +2336,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                                 if (vr.model_volume->is_model_part() && vr.region) {
                                     PrintRegionConfig vol_cfg = region_config_from_model_volume(
                                         m_default_region_config, lr.config, *vr.model_volume,
-                                        num_extruders, print_variant_index);
+                                        colorin_num_total_filaments, print_variant_index);
                                     bool should_tag = false;
                                     for (unsigned int s1 : { (unsigned int)vol_cfg.wall_filament.value,
                                                              (unsigned int)vol_cfg.sparse_infill_filament.value,
@@ -2385,7 +2385,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                 LayerRanges(print_object.model_object()->layer_config_ranges),
                 m_default_region_config,
                 model_object_status.print_instances.front().trafo,
-                num_extruders ,
+                colorin_num_total_filaments, // Bambu Colorin: an object may print whole with a mix
                 print_object.is_mm_painted() ? 0.f : float(print_object.config().xy_contour_compensation.value),
                 painting_extruders,
                 print_variant_index,
