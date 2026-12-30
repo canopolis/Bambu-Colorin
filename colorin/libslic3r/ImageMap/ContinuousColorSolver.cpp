@@ -745,7 +745,8 @@ ContinuousColorRecipe ContinuousColorRecipeSolver::solve(const RGBA& target_colo
 std::vector<size_t> select_continuous_color_components(const std::vector<ContinuousColorComponent>& components,
                                                        const std::vector<RGBA>&                     representative_colors,
                                                        size_t                                       requested_count,
-                                                       ColorMixModel                                color_mix_model)
+                                                       ColorMixModel                                color_mix_model,
+                                                       size_t                                       maximum_automatic_count)
 {
     if (components.empty())
         return {};
@@ -794,8 +795,12 @@ std::vector<size_t> select_continuous_color_components(const std::vector<Continu
     // Bambu Colorin: with more than four filaments the cycle gets long (visible stripes) and its ratios coarse. Compare
     // every combination against the colours of the model and keep the smallest one that is practically as good as using
     // all of them. Neutral, black and white stay whenever the model needs them, because leaving them out raises the error.
-    if (automatic && (pool.size() <= 4 || representative_colors.empty())) {
+    if (maximum_automatic_count < 2)
+        maximum_automatic_count = pool.size();
+    if (automatic && ((pool.size() <= 4 && pool.size() <= maximum_automatic_count) || representative_colors.empty())) {
         std::sort(pool.begin(), pool.end());
+        if (pool.size() > maximum_automatic_count)
+            pool.resize(maximum_automatic_count);
         return pool;
     }
     if (automatic)
@@ -820,14 +825,16 @@ std::vector<size_t> select_continuous_color_components(const std::vector<Continu
         if (errors.empty())
             return pool;
         const std::pair<float, float> reference = errors.back();
-        for (size_t count = 2; count < pool.size(); ++count) {
-            size_t best_mask = 0;
+        const size_t largest = std::min(pool.size(), maximum_automatic_count);
+        for (size_t count = 2; count <= largest; ++count) {
+            const bool last      = count == largest; // no smaller set is good enough: take the best one that fits the printer
+            size_t     best_mask = 0;
             for (size_t mask = 1; mask < errors.size(); ++mask) {
                 size_t bits = 0;
                 for (size_t value = mask; value != 0; value &= value - 1)
                     ++bits;
-                if (bits == count && errors[mask].first <= reference.first + MEAN_TOLERANCE &&
-                    errors[mask].second <= reference.second + WORST_TOLERANCE &&
+                if (bits == count && (last || (errors[mask].first <= reference.first + MEAN_TOLERANCE &&
+                                               errors[mask].second <= reference.second + WORST_TOLERANCE)) &&
                     (best_mask == 0 || errors[mask].first < errors[best_mask].first))
                     best_mask = mask;
             }

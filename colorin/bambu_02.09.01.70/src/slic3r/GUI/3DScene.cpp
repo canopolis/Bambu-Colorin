@@ -3007,6 +3007,27 @@ void GLVolume::render(const GUI::Camera &camera, const std::vector<std::array<fl
 }
 
 //BBS add render for simple case
+bool GLVolume::colorin_render_thumbnail(const GUI::Camera& camera, const ModelObjectPtrs& model_objects,
+                                        const std::vector<std::array<float, 4>>& extruder_colors) const
+{
+    if (picking || !printable || object_idx() < 0 || object_idx() >= int(model_objects.size()))
+        return false;
+    const ModelObject* model_object = model_objects[object_idx()];
+    if (volume_idx() < 0 || volume_idx() >= int(model_object->volumes.size()))
+        return false;
+    ModelVolume* model_volume = model_object->volumes[volume_idx()];
+    const std::shared_ptr<const ImageMap::VolumeData> data = model_volume->image_map_data();
+    if (!data || data->empty())
+        return false;
+    if (this->is_left_handed())
+        glFrontFace(GL_CW);
+    glsafe(::glCullFace(GL_BACK));
+    const bool drawn = colorin_render_source_preview(camera, *model_volume, data, extruder_colors);
+    if (this->is_left_handed())
+        glFrontFace(GL_CCW);
+    return drawn;
+}
+
 void GLVolume::simple_render(const std::shared_ptr<GLShaderProgram>& shader, ModelObjectPtrs &model_objects, std::vector<std::array<float, 4>> &extruder_colors, bool ban_light) const
 {
     if (this->is_left_handed())

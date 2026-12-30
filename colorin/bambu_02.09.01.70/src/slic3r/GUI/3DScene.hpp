@@ -487,6 +487,9 @@ public:
     mutable std::vector<std::shared_ptr<GUI::GLModel>>           colorin_src_tex_models;
     mutable std::vector<std::shared_ptr<GUI::GLTexture>>         colorin_src_textures;
     mutable std::vector<std::array<bool, 2>>                     colorin_src_wraps;
+    // Bambu Colorin: draw the image map in colour in the plate thumbnail. Returns false when it is not available.
+    bool colorin_render_thumbnail(const GUI::Camera& camera, const ModelObjectPtrs& model_objects,
+                                  const std::vector<std::array<float, 4>>& extruder_colors) const;
     bool colorin_render_source_preview(const GUI::Camera&                                 camera,
                                        ModelVolume&                                       model_volume,
                                        const std::shared_ptr<const ImageMap::VolumeData>& image_map_data,

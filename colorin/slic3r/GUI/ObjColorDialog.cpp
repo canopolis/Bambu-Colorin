@@ -2653,7 +2653,18 @@ std::vector<unsigned int> ObjColorPanel::simple_pm_component_ids() const
     // The dialog asks for this list on every refresh: keep the last answer while nothing changed.
     const size_t requested_count = size_t(std::max(0, simple_pm_requested_filament_count()));
     const auto   mix_model       = color_mix_model(selected_image_map_color_mix_model());
-    std::string  key = std::to_string(requested_count) + "|" + std::to_string(int(mix_model));
+    // Printers with one toolhead per filament say how many they have in their profile (P3C: 7, H3C: 9).
+    size_t toolheads = 0;
+    if (wxGetApp().preset_bundle != nullptr) {
+        const DynamicPrintConfig& printer = wxGetApp().preset_bundle->printers.get_edited_preset().config;
+        const ConfigOptionBool*   per_filament = printer.option<ConfigOptionBool>("handle_hotend_as_extruder");
+        const auto*               counts       = printer.option<ConfigOptionIntsNullable>("extruder_max_nozzle_count");
+        if (per_filament != nullptr && per_filament->value && counts != nullptr)
+            for (size_t index = 0; index < counts->values.size(); ++index)
+                if (!counts->is_nil(index) && counts->values[index] > 0)
+                    toolheads += size_t(counts->values[index]);
+    }
+    std::string  key = std::to_string(requested_count) + "|" + std::to_string(int(mix_model)) + "|" + std::to_string(toolheads);
     for (const ImageMap::ContinuousColorComponent& component : components)
         key += "|" + component.color_hex + "," + component.material_id.value_or("") + "," +
                std::to_string(component.transmission_distance_mm.value_or(0.0));
@@ -2662,7 +2673,7 @@ std::vector<unsigned int> ObjColorPanel::simple_pm_component_ids() const
     static std::string         cached_key;
     static std::vector<size_t> cached_selection;
     if (cached_key != key) {
-        cached_selection = ImageMap::select_continuous_color_components(components, targets, requested_count, mix_model);
+        cached_selection = ImageMap::select_continuous_color_components(components, targets, requested_count, mix_model, toolheads);
         cached_key       = key;
     }
     const std::vector<size_t>& selected = cached_selection;

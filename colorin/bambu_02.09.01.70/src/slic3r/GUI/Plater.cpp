@@ -20928,6 +20928,7 @@ void Plater::priv::on_filament_color_changed(wxCommandEvent &event)
     }
 
     sidebar->update_mixed_filament_list();
+    colorin_mixed_sidebar_refresh(); // Bambu Colorin: the mixes follow the new colour at once
 }
 
 void Plater::priv::install_network_plugin(wxCommandEvent &event)
@@ -24891,6 +24892,10 @@ int Plater::new_project(bool skip_confirm, bool silent, const wxString &project_
     //p->preview->update_gcode_result(p->partplate_list.get_current_slice_result());
     reset(transfer_preset_changes);
     replace_default_presets_for_new_project();
+    // Bambu Colorin: the mixes belong to the project; a new one starts only with the combinations of the loaded filaments.
+    wxGetApp().preset_bundle->project_config.set_key_value("mixed_filament_definitions", new ConfigOptionString(""));
+    wxGetApp().preset_bundle->mixed_filaments = MixedFilamentManager();
+    colorin_mixed_sidebar_refresh();
     wxGetApp().preset_bundle->nozzle_inventory.close_project();
     // The support z gaps belong to the project like the process edits it drops: a new project starts on auto.
     for (const char *opt_key : {"support_top_z_distance", "support_bottom_z_distance"})

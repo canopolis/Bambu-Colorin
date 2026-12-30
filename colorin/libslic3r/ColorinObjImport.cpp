@@ -474,7 +474,7 @@ Model colorin_read_obj_with_color(const std::string&          input_file,
         throw Slic3r::RuntimeError("The supplied file couldn't be read because it's empty");
     for (ModelObject* o : model.objects)
         o->input_file = input_file;
-    model.add_default_instances();
+    // No default instance here: Plater centres on the bed only the objects which have no position yet.
     return model;
 }
 

@@ -135,7 +135,10 @@ std::vector<size_t> select_continuous_color_components(const std::vector<Continu
                                                        const std::vector<RGBA>&                     representative_colors,
                                                        size_t                                       requested_count = 0,
                                                        ColorMixModel                                color_mix_model =
-                                                           ColorMixModel::FullSpectrumKmKs);
+                                                           ColorMixModel::FullSpectrumKmKs,
+                                                       // Bambu Colorin: toolheads of the printer; the automatic choice
+                                                       // never uses more filaments than that. 0 = no limit.
+                                                       size_t                                       maximum_automatic_count = 0);
 
 } // namespace Slic3r::ImageMap
 
