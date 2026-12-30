@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <limits>
 #include <set>
@@ -431,7 +432,9 @@ bool colorin_load_obj(const char *path,
     return ret;
 }
 
-void colorin_weld_vertices(indexed_triangle_set& its, ColorinObjInfo& info)
+// The two sides of a seam often differ by a rounding error, so positions are compared on a grid of a millionth of the
+// size of the model. Two passes with shifted grids also join the pairs which a grid line separates.
+static void colorin_weld_vertices_pass(indexed_triangle_set& its, ColorinObjInfo& info, const Vec3f& origin, float cell, double shift)
 {
     const size_t vertex_count = its.vertices.size();
     const size_t face_count   = its.indices.size();
@@ -443,7 +446,8 @@ void colorin_weld_vertices(indexed_triangle_set& its, ColorinObjInfo& info)
     auto key = [&](int index) {
         const Vec3f& v = its.vertices[size_t(index)];
         const RGBA   c = has_colors ? info.vertex_colors[size_t(index)] : RGBA{0.f, 0.f, 0.f, 0.f};
-        return std::array<float, 7>{v.x() + 0.f, v.y() + 0.f, v.z() + 0.f, c[0], c[1], c[2], c[3]};
+        const auto   q = [&](int axis) { return float(std::floor((double(v[axis]) - double(origin[axis])) / double(cell) + shift)) + 0.f; };
+        return std::array<float, 7>{q(0), q(1), q(2), c[0], c[1], c[2], c[3]};
     };
     std::vector<int> order(vertex_count);
     for (size_t index = 0; index < vertex_count; ++index)
@@ -505,6 +509,24 @@ void colorin_weld_vertices(indexed_triangle_set& its, ColorinObjInfo& info)
     if (tuv)   info.triangle_uvs.resize(next);
     if (valid) info.triangle_uvs_valid.resize(next);
     if (files) info.triangle_texture_files.resize(next);
+}
+
+void colorin_weld_vertices(indexed_triangle_set& its, ColorinObjInfo& info)
+{
+    if (its.vertices.empty())
+        return;
+    Vec3f low = its.vertices.front(), high = low;
+    for (const auto& vertex : its.vertices) {
+        if (!std::isfinite(vertex.x()) || !std::isfinite(vertex.y()) || !std::isfinite(vertex.z()))
+            return;
+        low  = low.cwiseMin(vertex);
+        high = high.cwiseMax(vertex);
+    }
+    const float cell = (high - low).norm() * 1e-6f;
+    if (!(cell > 0.f))
+        return;
+    for (const double shift : {0.5, 0.0})
+        colorin_weld_vertices_pass(its, info, low, cell, shift);
 }
 
 bool colorin_store_obj(const char *path, TriangleMesh *mesh)
