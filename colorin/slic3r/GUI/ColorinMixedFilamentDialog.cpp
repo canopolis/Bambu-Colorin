@@ -1,5 +1,6 @@
 // Bambu Colorin: from Snapmaker Orca FullSpectrum 0.9.18 (renamed: Bambu has its own MixedFilamentDialog)
 #include "ColorinMixedFilamentDialog.hpp"
+#include <wx/arrstr.h>
 #include "MFDColorPickerAccordion.hpp"
 #include "MFDPatternSelectorAccordion.hpp"
 #include "MFDMaterialAccordion.hpp"
@@ -1671,11 +1672,18 @@ MixedFilamentDefinition ColorinMixedFilamentDialog::get_result() const
         std::vector<int> pattern_indices;
         wxString error_msg;
         if (MFDPatternSelectorAccordion::parse_pattern(pattern_str, m_physical_filaments.size(), pattern_indices, error_msg)) {
-            std::vector<MixedFilamentPhysicalRef> refs;
-            for (int idx : pattern_indices) {
-                refs.push_back({static_cast<unsigned int>(idx)});
+            // Bambu Colorin: a comma starts the pattern of the next wall ("12,34"); Orca joins everything into one group.
+            std::vector<std::vector<MixedFilamentPhysicalRef>> groups;
+            std::vector<int>                                   group_indices;
+            for (const wxString& group : wxSplit(pattern_str, ',', '\0')) {
+                if (!MFDPatternSelectorAccordion::parse_pattern(group, m_physical_filaments.size(), group_indices, error_msg))
+                    continue; // an empty group, for example a comma at the end
+                std::vector<MixedFilamentPhysicalRef> refs;
+                for (int idx : group_indices)
+                    refs.push_back({static_cast<unsigned int>(idx)});
+                groups.emplace_back(std::move(refs));
             }
-            def.recipe.manual_pattern = MixedFilamentManualPattern{{refs}};
+            def.recipe.manual_pattern = MixedFilamentManualPattern{std::move(groups)};
 
             // Rebuild blend components from pattern
             std::vector<double> weights(m_physical_filaments.size(), 0.0);

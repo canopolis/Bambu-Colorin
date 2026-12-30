@@ -560,12 +560,15 @@ std::string mf_components_mix(const std::vector<MixedFilamentWeightedComponent>&
 std::string mf_components_pattern(const MixedFilamentManualPattern& manualPattern)
 {
     std::string components = "";
-    if (!manualPattern.groups.empty()) {
-        for (size_t i = 0; i < manualPattern.groups[0].size(); ++i) {
+    // Bambu Colorin: one group per wall, separated by commas.
+    for (const auto& group : manualPattern.groups) {
+        if (!components.empty())
+            components += ", ";
+        for (size_t i = 0; i < group.size(); ++i) {
             if (i > 0)
                 components += "-";
 
-            components += "[" + std::to_string(manualPattern.groups[0][i].id) + "]";
+            components += "[" + std::to_string(group[i].id) + "]";
         }
     }
     return components;

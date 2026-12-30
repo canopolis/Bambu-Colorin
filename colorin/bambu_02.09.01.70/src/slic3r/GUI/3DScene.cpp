@@ -4168,6 +4168,15 @@ void GLVolumeCollection::reset_outside_state()
     }
 }
 
+// Bambu Colorin: colour of the mix with this id; empty when the id is a physical filament.
+static std::string colorin_mix_display_color(int filament_id, size_t num_physical)
+{
+    if (filament_id <= int(num_physical) || GUI::wxGetApp().preset_bundle == nullptr)
+        return {};
+    const auto definition = GUI::wxGetApp().preset_bundle->mixed_filaments.mixed_filament_definition_from_id(unsigned(filament_id), num_physical);
+    return definition ? definition->presentation.display_color : std::string();
+}
+
 void GLVolumeCollection::update_colors_by_extruder(const DynamicPrintConfig *config, bool is_update_alpha)
 {
     static const float inv_255 = 1.0f / 255.0f;
@@ -4234,6 +4243,13 @@ void GLVolumeCollection::update_colors_by_extruder(const DynamicPrintConfig *con
         if (volume == nullptr || volume->is_modifier || volume->is_wipe_tower || (volume->volume_idx() < 0))
             continue;
 
+        // Bambu Colorin: an object printed whole with a mix shows the colour of the mix.
+        if (const std::string mix_color = colorin_mix_display_color(volume->extruder_id, colors.size());
+            !mix_color.empty() && Slic3r::GUI::BitmapCache::parse_color4(mix_color, rgba)) {
+            for (int i = 0; i < (is_update_alpha ? 4 : 3); ++i)
+                volume->color[i] = (float) rgba[i] * inv_255;
+            continue;
+        }
         int extruder_id = volume->extruder_id - 1;
         if (extruder_id < 0 || (int)colors.size() <= extruder_id)
             extruder_id = 0;
