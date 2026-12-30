@@ -602,6 +602,14 @@ bool objparse(const char *path, ObjData &data, const ObjParseProgressFn& progres
 				return false;
 			}
 		}
+		// Bambu Colorin: the last line counts too when the file does not end with a line break.
+		if (lenPrev > 0) {
+			buf[lenPrev] = 0;
+			char *c = buf;
+			while (*c == ' ' || *c == '\t')
+				++ c;
+			obj_parseline(c, data);
+		}
     }
     catch (std::bad_alloc&) {
     	BOOST_LOG_TRIVIAL(error) << "ObjParser: Out of memory";
@@ -641,6 +649,13 @@ bool mtlparse(const char *path, MtlData &data)
                 return false;
             }
             memmove(buf, buf + lastLine, lenPrev);
+        }
+        // Bambu Colorin: the last line counts too when the file does not end with a line break.
+        if (lenPrev > 0) {
+            buf[lenPrev] = 0;
+            char *c = buf;
+            while (*c == ' ' || *c == '\t') ++c;
+            mtl_parseline(c, data);
         }
     } catch (std::bad_alloc &) {
         BOOST_LOG_TRIVIAL(error) << "MtlParser: Out of memory";
