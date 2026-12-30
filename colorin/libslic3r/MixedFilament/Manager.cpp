@@ -97,6 +97,40 @@ bool definition_uses_physical_filament(const MixedFilamentDefinition& definition
     return false;
 }
 
+// Bambu Colorin: a mix of three or more filaments keeps working without the removed one; the others share its part.
+// (Orca drops the whole mix, and a model printed with it silently became a single colour.)
+bool drop_physical_filament_from_blend(MixedFilamentDefinition& definition, unsigned int physical_id)
+{
+    auto& components = definition.recipe.blend.components;
+    if (definition.source.kind != MixedFilamentSourceKind::Custom || definition.recipe.manual_pattern || definition.behavior.gradient.enabled ||
+        components.size() < 3)
+        return false;
+    std::vector<float> offsets = mixed_filament_component_surface_offsets(definition);
+    const bool         has_offsets = offsets.size() == components.size();
+    int                total = 0;
+    for (size_t i = components.size(); i-- > 0;) {
+        if (physical_ref_is_present(components[i].filament, physical_id)) {
+            components.erase(components.begin() + i);
+            if (has_offsets)
+                offsets.erase(offsets.begin() + i);
+        } else
+            total += std::max(0, components[i].percent);
+    }
+    if (components.size() < 2)
+        return false;
+    int assigned = 0;
+    for (size_t i = 0; i + 1 < components.size(); ++i) {
+        components[i].percent = total > 0 ? (std::max(0, components[i].percent) * 100 + total / 2) / total : int(100 / components.size());
+        assigned += components[i].percent;
+    }
+    components.back().percent = std::max(0, 100 - assigned);
+    definition.behavior.gradient.stop_positions.clear();
+    definition.behavior.gradient.solid_widths.clear();
+    if (has_offsets)
+        set_mixed_filament_component_surface_offsets(definition, offsets);
+    return true;
+}
+
 void shift_definition_after_physical_deletion(MixedFilamentDefinition& definition, unsigned int deleted_physical_id)
 {
     if (definition.recipe.manual_pattern) {
@@ -345,7 +379,8 @@ void MixedFilamentManager::remove_physical_filament(unsigned int deleted_filamen
     std::vector<MixedFilamentDefinition> filtered;
     filtered.reserve(m_definitions.size());
     for (MixedFilamentDefinition definition : m_definitions) {
-        if (definition_uses_physical_filament(definition, deleted_filament_id))
+        if (definition_uses_physical_filament(definition, deleted_filament_id) &&
+            !drop_physical_filament_from_blend(definition, deleted_filament_id))
             continue;
 
         shift_definition_after_physical_deletion(definition, deleted_filament_id);

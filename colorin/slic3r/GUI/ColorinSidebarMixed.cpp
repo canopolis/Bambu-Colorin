@@ -61,6 +61,19 @@ static unsigned int colorin_closest_filament(const RGBA& color, const std::vecto
     return best;
 }
 
+// The filament or mix which looks most like a colour. The mixes of a modulated image change along the model: not used here.
+static unsigned int colorin_closest_id(const RGBA& color, const ColorinKnownIds& ids, const MixedFilamentManager& manager)
+{
+    std::vector<std::string> colors;
+    for (const ColorinKnownId& known : ids.ids)
+        colors.emplace_back(known.color);
+    for (const MixedFilamentDefinition& definition : manager.mixed_filament_definitions(ids.num_physical))
+        if (definition.behavior.surface_bias.perimeter_modulation)
+            if (const auto id = manager.filament_id_from_stable_id(definition.identity.stable_id, ids.num_physical); id && *id <= colors.size())
+                colors[*id - 1].clear();
+    return colorin_closest_filament(color, colors);
+}
+
 static int colorin_config_extruder(const ModelConfig& config) { return config.has("extruder") ? config.extruder() : 0; }
 
 struct ColorinMixGuard::State
@@ -98,6 +111,17 @@ ColorinMixGuard::ColorinMixGuard(int deleted_filament, int replacement)
         }
         m_state->objects.emplace_back(std::move(saved));
     }
+    // The count went down at once (synchronized with the printer, for example): the last filaments are the removed ones.
+    const size_t num_physical = preset_bundle->filament_presets.size();
+    if (deleted_filament < 0 && num_physical > 0 && num_physical < s_known.num_physical && !m_state->objects.empty()) {
+        const ConfigOptionString* saved = preset_bundle->project_config.option<ConfigOptionString>("mixed_filament_definitions");
+        if (saved != nullptr && saved->value == preset_bundle->mixed_filaments.serialize_custom_entries()) {
+            for (size_t id = s_known.num_physical; id > num_physical; --id)
+                preset_bundle->mixed_filaments.remove_physical_filament(unsigned(id));
+            preset_bundle->project_config.set_key_value("mixed_filament_definitions",
+                new ConfigOptionString(preset_bundle->mixed_filaments.serialize_custom_entries()));
+        }
+    }
     if (deleted_filament >= 0 && size_t(deleted_filament) < s_known.num_physical) {
         // The recipes are renumbered before the table is rebuilt with one filament less.
         preset_bundle->mixed_filaments.remove_physical_filament(unsigned(deleted_filament) + 1);
@@ -120,6 +144,8 @@ ColorinMixGuard::~ColorinMixGuard()
     colors.resize(std::min(colors.size(), num_physical));
     const size_t total = std::max(num_physical, manager.total_filaments(num_physical));
 
+    const ColorinKnownIds now = colorin_read_ids(manager, colors, num_physical);
+
     // New id of every old id (index 0 is not used).
     std::vector<unsigned int> new_ids(m_state->known.ids.size() + 1, 0);
     for (size_t old_id = 1; old_id < new_ids.size(); ++old_id) {
@@ -140,7 +166,7 @@ ColorinMixGuard::~ColorinMixGuard()
         }
         if (id == 0 || id > total) {
             ColorRGBA color;
-            id = decode_color(known.color, color) ? colorin_closest_filament(RGBA{color.r(), color.g(), color.b(), 1.f}, colors) : 1u;
+            id = decode_color(known.color, color) ? colorin_closest_id(RGBA{color.r(), color.g(), color.b(), 1.f}, now, manager) : 1u;
         }
         new_ids[old_id] = id;
     }
@@ -193,8 +219,9 @@ ColorinMixGuard::~ColorinMixGuard()
             for (ImageMap::Zone& zone : data.zones)
                 for (ImageMap::PaletteEntry& entry : zone.palette) {
                     if (lost(entry)) {
-                        entry.mixed_filament_stable_id = 0;
-                        entry.fallback_filament_id     = colorin_closest_filament(entry.target_color, colors);
+                        const unsigned int id          = colorin_closest_id(entry.target_color, now, manager);
+                        entry.mixed_filament_stable_id = now.ids[id - 1].stable_id;
+                        entry.fallback_filament_id     = id;
                     } else {
                         entry.fallback_filament_id = unsigned(std::max(1, new_id(int(entry.fallback_filament_id))));
                     }
@@ -202,7 +229,7 @@ ColorinMixGuard::~ColorinMixGuard()
             volume->set_image_map_data(std::move(data));
         }
     }
-    s_known = colorin_read_ids(manager, colors, num_physical);
+    s_known = now;
     if (ObjectList* list = wxGetApp().obj_list())
         list->update_objects_list_filament_column(num_physical);
 }
