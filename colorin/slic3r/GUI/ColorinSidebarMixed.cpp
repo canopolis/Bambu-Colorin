@@ -116,11 +116,15 @@ void colorin_mixed_sidebar_refresh()
         colors = color_opt->values;
     // Orca builds the auto combinations (1+2, 1+3, ...) from the physical colours, then reloads the user's own entries.
     static std::vector<std::string> s_last_colors;
-    if (colors != s_last_colors || mixed_mgr.mixed_filament_definitions(num_physical).empty()) {
+    static std::string              s_last_custom;
+    std::string custom;
+    if (const ConfigOptionString* opt = preset_bundle->project_config.option<ConfigOptionString>("mixed_filament_definitions"))
+        custom = opt->value;
+    // Another project was opened: its mixes replace the ones shown, also when the filament colours are the same.
+    const bool other_project = custom != s_last_custom && custom != mixed_mgr.serialize_custom_entries();
+    s_last_custom            = custom;
+    if (colors != s_last_colors || other_project || mixed_mgr.mixed_filament_definitions(num_physical).empty()) {
         s_last_colors = colors;
-        std::string custom;
-        if (const ConfigOptionString* opt = preset_bundle->project_config.option<ConfigOptionString>("mixed_filament_definitions"))
-            custom = opt->value;
         mixed_mgr.auto_generate(colors);
         mixed_mgr.clear_custom_entries();
         mixed_mgr.load_custom_entries(custom, colors);
