@@ -195,11 +195,11 @@ static bool colorin_rematch_zone(const ImageMap::VolumeData& data, ImageMap::Zon
     return true;
 }
 
-void colorin_recover_lost_mixes(const std::vector<size_t>& object_indices)
+bool colorin_recover_lost_mixes(const std::vector<size_t>& object_indices)
 {
     PresetBundle* preset_bundle = wxGetApp().preset_bundle;
     if (preset_bundle == nullptr || wxGetApp().plater() == nullptr || object_indices.empty())
-        return;
+        return false;
     colorin_mixed_sidebar_refresh(); // the mixes of this project
     MixedFilamentManager&    manager      = preset_bundle->mixed_filaments;
     const size_t             num_physical = preset_bundle->filament_presets.size();
@@ -207,7 +207,7 @@ void colorin_recover_lost_mixes(const std::vector<size_t>& object_indices)
     if (const ConfigOptionStrings* color_opt = preset_bundle->project_config.option<ConfigOptionStrings>("filament_colour"))
         colors = color_opt->values;
     if (num_physical < 2 || colors.size() < num_physical)
-        return;
+        return false;
     colors.resize(num_physical);
 
     bool recovered = false;
@@ -272,12 +272,13 @@ void colorin_recover_lost_mixes(const std::vector<size_t>& object_indices)
         }
     }
     if (!recovered)
-        return;
+        return false;
     BOOST_LOG_TRIVIAL(info) << "Bambu Colorin: the project had no mixes for its images, they were chosen again";
     preset_bundle->project_config.set_key_value("mixed_filament_definitions", new ConfigOptionString(manager.serialize_custom_entries()));
     colorin_mixed_sidebar_refresh();
     if (ObjectList* list = wxGetApp().obj_list())
         list->update_objects_list_filament_column(num_physical);
+    return true;
 }
 
 ColorinMixGuard::ColorinMixGuard(int deleted_filament, int replacement)

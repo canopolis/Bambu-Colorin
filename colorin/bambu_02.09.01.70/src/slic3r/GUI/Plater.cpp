@@ -12636,6 +12636,9 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
                                 object->config.set("extruder", 1);
                                 colorin_prusa_image = true;
                             }
+                        // Opened as a project: the mixes of the previous project do not stay in the table.
+                        if (colorin_prusa_image && open_as_project && total_files == 1 && q->model().objects.empty())
+                            wxGetApp().preset_bundle->project_config.set_key_value("mixed_filament_definitions", new ConfigOptionString(""));
                         const ConfigOptionStrings* colours = config_loaded.option<ConfigOptionStrings>("filament_colour");
                         if (colorin_prusa_image && colours != nullptr &&
                             ((open_as_project && total_files == 1 && q->model().objects.empty()) || sidebar->combos_filament().size() < 2))
@@ -13865,7 +13868,7 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
             if (colorin_prusa_image)
                 colorin_recover_lost_mixes(loaded_idxs);
             if (is_project_file) {
-                colorin_recover_lost_mixes(loaded_idxs); // Bambu Colorin: before the tower counts the filaments
+                const bool colorin_new_mixes = colorin_recover_lost_mixes(loaded_idxs); // Bambu Colorin: before the tower counts the filaments
                 // First point where objects are actually attached to plates, so the placed-flag
                 // decision can be made now. Set it before clearing m_loading_project so any
                 // reload_scene() triggered above still saw the flag as unset.
@@ -13883,6 +13886,11 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
                         PartPlate* plate = plate_list.get_plate(plate_id);
                         if (!plate->is_wipe_tower_placed() || plate_id >= (int) tower_x->values.size() || plate_id >= (int) tower_y->values.size())
                             continue;
+                        // With new mixes the file never had a tower: its saved position may touch the model.
+                        if (colorin_new_mixes) {
+                            plate->set_wipe_tower_placed(false);
+                            continue;
+                        }
                         Vec3d inside_pos = Vec3d::Zero(), tower_size = Vec3d::Zero();
                         plate->estimate_wipe_tower_polygon(colorin_cfg, plate_id, inside_pos, tower_size, nozzles, 0, false);
                         if (tower_size.x() > EPSILON && (std::abs(inside_pos.x() - tower_x->values[plate_id]) > 0.5 ||
