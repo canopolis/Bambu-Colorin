@@ -9941,6 +9941,40 @@ static bool apply_external_mixed_filaments(Sidebar* sidebar, const ExternalMixed
     return true;
 }
 
+// Bambu Colorin: gives an empty project the filament colours of a Prusa Colorin file, keeping the user's printer and materials.
+static bool colorin_take_filament_colours(Sidebar* sidebar, const std::vector<std::string>& colours)
+{
+    if (sidebar == nullptr || colours.size() < 2 || colours.size() > MAX_PHYSICAL_FILAMENT_COUNT || wxGetApp().plater()->using_exported_file())
+        return false;
+    PresetBundle* preset_bundle = wxGetApp().preset_bundle;
+    const size_t  keep          = std::min(sidebar->combos_filament().size(), colours.size());
+    for (size_t idx = preset_bundle->filament_presets.size(); idx > keep; --idx)
+        wxGetApp().plater()->get_partplate_list().on_filament_deleted(int(idx - 1), int(idx - 1));
+    preset_bundle->set_num_filaments((unsigned int) keep);
+    reset_dropped_feature_filaments(keep);
+    wxGetApp().plater()->on_filament_count_change(keep);
+    std::vector<std::pair<wxColour, std::string>> new_filaments;
+    for (size_t i = keep; i < colours.size(); ++i)
+        new_filaments.emplace_back(wxColour(from_u8(colours[i])), std::string());
+    if (!new_filaments.empty())
+        sidebar->add_custom_filaments(new_filaments);
+    if (sidebar->combos_filament().size() != colours.size())
+        return false;
+    for (const char* key : {"filament_colour", "filament_multi_colour", "filament_colour_type"})
+        if (auto* opt = preset_bundle->project_config.option<ConfigOptionStrings>(key))
+            for (size_t i = 0; i < colours.size() && i < opt->values.size(); ++i)
+                opt->values[i] = key == std::string("filament_colour_type") ? std::string("1") : colours[i];
+    const auto& presets = preset_bundle->filament_presets;
+    if (std::find(presets.begin(), presets.end(), preset_bundle->filaments.get_edited_preset().name) == presets.end())
+        preset_bundle->filaments.select_preset_by_name(presets.front(), false);
+    for (PlaterPresetComboBox* combo : sidebar->combos_filament())
+        combo->update();
+    if (wxGetApp().app_config->get("auto_calculate_flush") != "disabled")
+        for (size_t i = 0; i < colours.size(); ++i)
+            sidebar->auto_calc_flushing_volumes(int(i));
+    return true;
+}
+
 // Parses one mixed filament slot of the project config back into the dialog's result.
 static MixedFilamentResult read_mixed_filament_slot(const DynamicPrintConfig& project_config, size_t cfg_idx)
 {
@@ -12475,6 +12509,7 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
         }
         if (load_config) strategy = strategy | LoadStrategy::CheckVersion;
         bool is_project_file = false;
+        bool colorin_prusa_image = false; // Bambu Colorin: Prusa Colorin project with an image, its mixes are chosen again below
         BOOST_LOG_TRIVIAL(info) << boost::format("is_project_file %1%, type_3mf %2%") % is_project_file % type_3mf;
         try {
             if (type_3mf) {
@@ -12581,6 +12616,31 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
                     // Other non-Bambu models may open the color import dialog, which adds only the filaments the user
                     // confirms there, so their filaments are added below once it is known the dialog is not shown.
                     const bool defer_filament_add = load_model && en_3mf_file_type == En3mfType::From_Other;
+                    if (en_3mf_file_type == En3mfType::From_Prusa) {
+                        // Bambu Colorin: the ids of the mixes belong to the other program. The image goes back to the first
+                        // filament, and once the model is loaded it gets mixes made with the filaments of this project.
+                        for (ModelObject* object : model.objects)
+                            for (ModelVolume* volume : object->volumes) {
+                                const std::shared_ptr<const ImageMap::VolumeData> image = volume->image_map_data();
+                                if (!image || image->empty())
+                                    continue;
+                                ImageMap::VolumeData data = *image;
+                                for (ImageMap::Zone& zone : data.zones)
+                                    for (ImageMap::PaletteEntry& entry : zone.palette) {
+                                        entry.mixed_filament_stable_id = 0;
+                                        entry.fallback_filament_id     = 1;
+                                    }
+                                if (!volume->set_image_map_data(std::move(data)))
+                                    continue;
+                                volume->config.set("extruder", 1);
+                                object->config.set("extruder", 1);
+                                colorin_prusa_image = true;
+                            }
+                        const ConfigOptionStrings* colours = config_loaded.option<ConfigOptionStrings>("filament_colour");
+                        if (colorin_prusa_image && colours != nullptr &&
+                            ((open_as_project && total_files == 1 && q->model().objects.empty()) || sidebar->combos_filament().size() < 2))
+                            colorin_take_filament_colours(sidebar, std::vector<std::string>(colours->values));
+                    }
                     if (need_filament_add && !defer_filament_add)
                         add_missing_filaments();
 
@@ -13802,6 +13862,8 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
                 }
             }
             BOOST_LOG_TRIVIAL(info) << boost::format("finished load_model_objects");
+            if (colorin_prusa_image)
+                colorin_recover_lost_mixes(loaded_idxs);
             if (is_project_file) {
                 colorin_recover_lost_mixes(loaded_idxs); // Bambu Colorin: before the tower counts the filaments
                 // First point where objects are actually attached to plates, so the placed-flag
