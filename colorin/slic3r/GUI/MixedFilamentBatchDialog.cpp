@@ -294,9 +294,10 @@ void MixedFilamentBatchDialog::generate_items()
         } else if (def.recipe.kind == MixedFilamentRecipeKind::ManualPattern) {
             item.is_pattern = true;
             if (def.recipe.manual_pattern && !def.recipe.manual_pattern->groups.empty()) {
-                for (const auto& g : def.recipe.manual_pattern->groups[0]) {
-                    item.physical_indices.push_back((int)g.id - 1);
-                }
+                // Bambu Colorin: show the filaments of every wall, not only the outer one.
+                for (const auto& group : def.recipe.manual_pattern->groups)
+                    for (const auto& g : group)
+                        item.physical_indices.push_back((int)g.id - 1);
             }
             std::string hex = compute_mixed_filament_display_color(def, display_context);
             item.color = parse_mixed_color(hex);
@@ -415,9 +416,11 @@ BatchMixKey MixedFilamentBatchDialog::make_mix_key(const MixedFilamentDefinition
     } else if (def.recipe.kind == MixedFilamentRecipeKind::ManualPattern) {
         key.kind = BatchItemKind::Pattern;
         if (def.recipe.manual_pattern && !def.recipe.manual_pattern->groups.empty()) {
-            for (const auto& group : def.recipe.manual_pattern->groups[0]) {
-                key.components.push_back({(int)group.id, 0});
-            }
+            // Bambu Colorin: the wall number keeps "12", "1234" and "12,34" apart.
+            const auto& groups = def.recipe.manual_pattern->groups;
+            for (size_t wall = 0; wall < groups.size(); ++wall)
+                for (const auto& ref : groups[wall])
+                    key.components.push_back({(int)ref.id, (int)wall});
         }
     } else {
         key.kind = BatchItemKind::Blend;

@@ -832,9 +832,10 @@ void FilamentCardMixed::update_state(MixedFilamentDefinition* definition, bool r
         m_physical_filaments_percentages = definition->recipe.blend.component_percents();
     } else if (definition->recipe.manual_pattern && !definition->recipe.manual_pattern->groups.empty()) {
         std::vector<unsigned int> main_pattern_indices;
-        for (const auto& group : definition->recipe.manual_pattern->groups[0]) {
-            main_pattern_indices.push_back(group.id);
-        }
+        // Bambu Colorin: show the filaments of every wall, not only the outer one.
+        for (const auto& group : definition->recipe.manual_pattern->groups)
+            for (const auto& ref : group)
+                main_pattern_indices.push_back(ref.id);
 
         m_physical_filaments_indices     = main_pattern_indices;
         m_physical_filaments_colors      = get_physical_filaments_colors(m_physical_filaments_indices);
