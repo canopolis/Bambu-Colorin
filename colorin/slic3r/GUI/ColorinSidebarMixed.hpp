@@ -27,6 +27,9 @@ private:
     struct State;
     std::unique_ptr<State> m_state;
 };
+// After opening a project: images whose mixes are not in the file (builds before #100 did not save them) get them again from the
+// project's filaments, as if the model had been imported with the same method. Without this they were printed with filament 1 only.
+void colorin_recover_lost_mixes(const std::vector<size_t>& object_indices);
 // The mixes as choices for an object: id (after the physical filaments), name and icon.
 struct ColorinMixOption { int id; wxString name; wxBitmap* bitmap; };
 std::vector<ColorinMixOption> colorin_mix_options();

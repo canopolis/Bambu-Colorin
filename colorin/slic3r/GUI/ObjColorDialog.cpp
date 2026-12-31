@@ -25,6 +25,7 @@
 #include <wx/filename.h>
 #include <wx/dcgraph.h>
 #include <wx/dcbuffer.h>
+#include <wx/display.h>
 
 #include "libslic3r/ColorinObjColorUtils.hpp"
 #include "libslic3r/ImageMap/ContinuousColorSolver.hpp"
@@ -70,6 +71,24 @@ protected:
 };
 
 using APMComponentFilament = std::pair<unsigned int, wxColour>;
+
+// Bambu Colorin: the dialog opens where the small loading window was and then grows downwards, which left OK behind the
+// taskbar. Keep all of it inside the usable part of the screen.
+static void colorin_keep_on_screen(wxWindow* window)
+{
+    if (window == nullptr)
+        return;
+    const int display = wxDisplay::GetFromWindow(window);
+    const wxRect area = wxDisplay(display == wxNOT_FOUND ? 0u : unsigned(display)).GetClientArea();
+    wxRect       rect = window->GetRect();
+    const wxRect old  = rect;
+    rect.width  = std::min(rect.width, area.width);
+    rect.height = std::min(rect.height, area.height);
+    rect.x = std::clamp(rect.x, area.x, area.x + area.width - rect.width);
+    rect.y = std::clamp(rect.y, area.y, area.y + area.height - rect.height);
+    if (rect != old)
+        window->SetSize(rect);
+}
 
 static wxPanel* buildAPMRow(wxWindow* parent,
                             const wxString& label,
@@ -537,6 +556,11 @@ ObjColorDialog::ObjColorDialog(wxWindow*                       parent,
         this->FindWindowById(wxID_CANCEL, this)->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { EndModal(wxCANCEL); });
     }
     this->Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent& e) { EndModal(wxCANCEL); });
+    this->Bind(wxEVT_SHOW, [this](wxShowEvent& e) {
+        e.Skip();
+        if (e.IsShown())
+            CallAfter([this]() { colorin_keep_on_screen(this); });
+    });
 
     wxGetApp().UpdateDlgDarkUI(this);
 }
@@ -1293,6 +1317,7 @@ void ObjColorPanel::build_method_section(wxWindow* parent, wxBoxSizer* parent_si
     }
 
     auto on_method_change = [this](wxCommandEvent&) {
+        wxBusyCursor busy;
         Freeze();
         if (uses_adaptive_local_cycles_image_map()) {
             deal_add_btn();
@@ -1933,6 +1958,7 @@ void ObjColorPanel::rebuild_color_table()
     if (wxWindow* top = wxGetTopLevelParent(this)) {
         top->Layout();
         top->Fit();
+        colorin_keep_on_screen(top);
     }
 }
 
@@ -2494,6 +2520,7 @@ void ObjColorPanel::update_image_map_mode_ui()
     if (wxWindow* top = wxGetTopLevelParent(this); top != nullptr && top->GetSizer() != nullptr) {
         top->Layout();
         top->Fit();
+        colorin_keep_on_screen(top);
     }
 
     Thaw();

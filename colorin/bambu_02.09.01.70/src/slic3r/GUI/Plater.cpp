@@ -13803,6 +13803,7 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
             }
             BOOST_LOG_TRIVIAL(info) << boost::format("finished load_model_objects");
             if (is_project_file) {
+                colorin_recover_lost_mixes(loaded_idxs); // Bambu Colorin: before the tower counts the filaments
                 // First point where objects are actually attached to plates, so the placed-flag
                 // decision can be made now. Set it before clearing m_loading_project so any
                 // reload_scene() triggered above still saw the flag as unset.

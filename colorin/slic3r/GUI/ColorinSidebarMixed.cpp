@@ -195,6 +195,91 @@ static bool colorin_rematch_zone(const ImageMap::VolumeData& data, ImageMap::Zon
     return true;
 }
 
+void colorin_recover_lost_mixes(const std::vector<size_t>& object_indices)
+{
+    PresetBundle* preset_bundle = wxGetApp().preset_bundle;
+    if (preset_bundle == nullptr || wxGetApp().plater() == nullptr || object_indices.empty())
+        return;
+    colorin_mixed_sidebar_refresh(); // the mixes of this project
+    MixedFilamentManager&    manager      = preset_bundle->mixed_filaments;
+    const size_t             num_physical = preset_bundle->filament_presets.size();
+    std::vector<std::string> colors;
+    if (const ConfigOptionStrings* color_opt = preset_bundle->project_config.option<ConfigOptionStrings>("filament_colour"))
+        colors = color_opt->values;
+    if (num_physical < 2 || colors.size() < num_physical)
+        return;
+    colors.resize(num_physical);
+
+    bool recovered = false;
+    for (const size_t object_index : object_indices) {
+        if (object_index >= wxGetApp().plater()->model().objects.size())
+            continue;
+        ModelObject* object = wxGetApp().plater()->model().objects[object_index];
+        for (ModelVolume* volume : object->volumes) {
+            const std::shared_ptr<const ImageMap::VolumeData> image = volume->image_map_data();
+            if (!image || image->empty())
+                continue;
+            ImageMap::VolumeData data    = *image;
+            unsigned int         base_id = 0;
+            for (ImageMap::Zone& zone : data.zones) {
+                if (zone.palette.empty())
+                    continue;
+                std::set<MixedFilamentStableId> lost;
+                for (const ImageMap::PaletteEntry& entry : zone.palette)
+                    if (entry.mixed_filament_stable_id != 0 && !manager.filament_id_from_stable_id(entry.mixed_filament_stable_id, num_physical))
+                        lost.insert(entry.mixed_filament_stable_id);
+                // The old files left no mix at all: many different colours, every one of them on filament 1.
+                std::set<unsigned int> plain;
+                const auto on_first = [](const ImageMap::PaletteEntry& entry) { return entry.mixed_filament_stable_id == 0 && entry.fallback_filament_id <= 1; };
+                if (std::all_of(zone.palette.begin(), zone.palette.end(), on_first) &&
+                    (zone.palette.size() > 2 || zone.render_mode == ImageMap::RenderMode::PerimeterModulationV2))
+                    for (const ImageMap::PaletteEntry& entry : zone.palette)
+                        plain.insert(entry.fallback_filament_id);
+                std::map<std::pair<MixedFilamentStableId, unsigned int>, ColorinIdRef> substitutes;
+                if ((lost.empty() && plain.empty()) || !colorin_rematch_zone(*image, zone, lost, plain, colors, substitutes))
+                    continue;
+                if (base_id == 0) {
+                    // Inside the walls goes the colour seen most, like the import dialog does.
+                    std::vector<size_t> votes(zone.palette.size(), 0);
+                    for (const RGBA& color : ImageMap::representative_source_colors(*image, zone.render_mode, 256)) {
+                        size_t best = 0;
+                        float  best_distance = std::numeric_limits<float>::max();
+                        for (size_t row = 0; row < zone.palette.size(); ++row) {
+                            float distance = 0.f;
+                            for (size_t channel = 0; channel < 3; ++channel)
+                                distance += (zone.palette[row].target_color[channel] - color[channel]) * (zone.palette[row].target_color[channel] - color[channel]);
+                            if (distance < best_distance) {
+                                best_distance = distance;
+                                best          = row;
+                            }
+                        }
+                        ++votes[best];
+                    }
+                    base_id = zone.palette[size_t(std::max_element(votes.begin(), votes.end()) - votes.begin())].fallback_filament_id;
+                }
+            }
+            if (base_id == 0)
+                continue;
+            if (!volume->set_image_map_data(std::move(data))) {
+                BOOST_LOG_TRIVIAL(warning) << "Bambu Colorin: the recovered mixes were not accepted for " << volume->name;
+                continue;
+            }
+            if (colorin_config_extruder(volume->config) <= 1)
+                volume->config.set("extruder", int(base_id));
+            if (colorin_config_extruder(object->config) <= 1)
+                object->config.set("extruder", int(base_id));
+            recovered = true;
+        }
+    }
+    if (!recovered)
+        return;
+    BOOST_LOG_TRIVIAL(info) << "Bambu Colorin: the project had no mixes for its images, they were chosen again";
+    preset_bundle->project_config.set_key_value("mixed_filament_definitions", new ConfigOptionString(manager.serialize_custom_entries()));
+    colorin_mixed_sidebar_refresh();
+    if (ObjectList* list = wxGetApp().obj_list())
+        list->update_objects_list_filament_column(num_physical);
+}
+
 ColorinMixGuard::ColorinMixGuard(int deleted_filament, int replacement)
 {
     PresetBundle* preset_bundle = wxGetApp().preset_bundle;

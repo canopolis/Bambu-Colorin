@@ -20,6 +20,8 @@
 #include <queue>
 #include <sstream>
 #include <mutex>
+#include <map>
+#include <tbb/parallel_for.h>
 #include <boost/log/trivial.hpp>
 #include "nlohmann/json.hpp"
 #include "libslic3r/Utils.hpp"
@@ -1036,7 +1038,7 @@ static std::pair<unsigned int, double> closest_physical_color_match(
     return closest;
 }
 
-static MixedColorMatchRecipeResult build_image_map_color_match_recipe(
+static MixedColorMatchRecipeResult solve_image_map_color_match_recipe(
     const std::vector<std::string>&    physical_colors,
     const wxColour&                    target_color,
     int                                min_component_percent,
@@ -1089,6 +1091,44 @@ static MixedColorMatchRecipeResult build_image_map_color_match_recipe(
         }
         result.gradient_component_weights = weights.str();
     }
+    return result;
+}
+
+// Bambu Colorin: solving one colour takes a good part of a second and the import dialog asks for the same colours several times
+// (list, preview and OK), which froze the program. The answer only depends on what is in the key, so it is kept.
+static MixedColorMatchRecipeResult build_image_map_color_match_recipe(
+    const std::vector<std::string>&    physical_colors,
+    const wxColour&                    target_color,
+    int                                min_component_percent,
+    const MixedFilamentDisplayContext& context,
+    ImageMap::ColorMixModel            color_mix_model)
+{
+    static std::mutex                                         s_mutex;
+    static std::map<std::string, MixedColorMatchRecipeResult> s_recipes;
+    if (!target_color.IsOk())
+        return {};
+    std::ostringstream key;
+    key.precision(17);
+    key << int(target_color.Red()) << ',' << int(target_color.Green()) << ',' << int(target_color.Blue()) << ';'
+        << min_component_percent << ';' << int(color_mix_model);
+    for (size_t index = 0; index < physical_colors.size(); ++index) {
+        key << ';' << physical_colors[index] << ',';
+        if (index < context.physical_tds.size())
+            key << context.physical_tds[index];
+        key << ',';
+        if (index < context.physical_material_ids.size())
+            key << context.physical_material_ids[index];
+    }
+    {
+        std::lock_guard<std::mutex> lock(s_mutex);
+        if (const auto found = s_recipes.find(key.str()); found != s_recipes.end())
+            return found->second;
+    }
+    MixedColorMatchRecipeResult result = solve_image_map_color_match_recipe(physical_colors, target_color, min_component_percent, context, color_mix_model);
+    std::lock_guard<std::mutex> lock(s_mutex);
+    if (s_recipes.size() >= 4096)
+        s_recipes.clear();
+    s_recipes.emplace(key.str(), result);
     return result;
 }
 
@@ -1715,6 +1755,11 @@ AdaptiveColorMatchPreviewResult preview_adaptive_localized_color_matches(
 
     MixedFilamentManager simulated_manager = wxGetApp().preset_bundle->mixed_filaments;
     simulated_manager.set_display_context(context);
+
+    // Bambu Colorin: solve the colours on all cores first; the loop below then finds them ready.
+    tbb::parallel_for(size_t(0), target_colors.size(), [&](size_t index) {
+        build_image_map_color_match_recipe(physical_colors, target_colors[index], min_component_percent, context, color_mix_model);
+    });
 
     preview.target_filament_ids.reserve(target_colors.size());
     for (const wxColour& target_color : target_colors) {
