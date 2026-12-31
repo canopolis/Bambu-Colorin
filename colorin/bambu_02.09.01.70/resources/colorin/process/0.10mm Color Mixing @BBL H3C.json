@@ -1,0 +1,13 @@
+{
+    "type": "process",
+    "name": "0.10mm Color Mixing @BBL H3C",
+    "inherits": "0.12mm High Quality @BBL H3C",
+    "from": "system",
+    "setting_id": "CLMX002",
+    "instantiation": "true",
+    "description": "For filament mixes: thin layers make the colours blend better. Print time and prime tower waste increase.",
+    "layer_height": "0.1",
+    "compatible_printers": [
+        "Bambu Lab H3C 0.4 nozzle"
+    ]
+}
