@@ -1,3 +1,4 @@
+#include <boost/algorithm/string/predicate.hpp> // Bambu Colorin
 #include "Exception.hpp"
 #include "Print.hpp"
 #include "AdaptiveLayerMerge.hpp"
@@ -429,6 +430,11 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
             steps.emplace_back(psSkirtBrim);
         }else if (opt_key == "z_hop_types") {
             osteps.emplace_back(posDetectOverhangsForLift);
+        } else if (boost::starts_with(opt_key, "dithering_") || boost::starts_with(opt_key, "mixed_filament_") || boost::starts_with(opt_key, "mixed_color_layer_height_")) {
+            // Bambu Colorin: mixes and Local-Z passes are decided while slicing
+            osteps.emplace_back(posSlice);
+            steps.emplace_back(psWipeTower);
+            steps.emplace_back(psSkirtBrim);
         } else {
             // for legacy, if we can't handle this option let's invalidate all steps
             //FIXME invalidate all steps of all objects as well?
@@ -4307,7 +4313,7 @@ void Print::_make_wipe_tower()
             if (!layer_tools.has_wipe_tower) {
                 // This layer changes tools directly because it has no wipe-tower visit. Keep the planner's
                 // loaded-filament and nozzle state aligned with the G-code writer before the next tower layer.
-                for (const unsigned int filament_id : layer_tools.extruders) {
+                for (const unsigned int filament_id : layer_tools.colorin_filament_visits()) { // Bambu Colorin
                     auto nozzle_info = group_result->get_nozzle_for_filament(filament_id, layer_idx);
                     if (!nozzle_info)
                         continue;
@@ -4319,9 +4325,10 @@ void Print::_make_wipe_tower()
             bool first_layer = &layer_tools == &m_wipe_tower_data.tool_ordering.front();
             wipe_tower.plan_toolchange((float)layer_tools.print_z, (float)layer_tools.wipe_tower_layer_height, old_filament_id, old_filament_id);
 
-            used_filament_ids.insert(layer_tools.extruders.begin(), layer_tools.extruders.end());
+            const std::vector<unsigned int> colorin_visits = layer_tools.colorin_filament_visits(); // Bambu Colorin
+            used_filament_ids.insert(colorin_visits.begin(), colorin_visits.end());
 
-            for (const auto filament_id : layer_tools.extruders) {
+            for (const auto filament_id : colorin_visits) {
                 if (filament_id == old_filament_id)
                     continue;
 
@@ -4343,7 +4350,8 @@ void Print::_make_wipe_tower()
                     float multiplier = (m_config.prime_volume_mode == PrimeVolumeMode::pvmFast) ? m_config.flush_multiplier_fast.get_at(extruder_id) :
                                                                                                   m_config.flush_multiplier.get_at(extruder_id);
                     volume_to_purge *= multiplier;
-                    volume_to_purge = layer_tools.wiping_extrusions().mark_wiping_extrusions(*this, old_filament_id, filament_id, volume_to_purge);
+                    if (layer_tools.colorin_local_z_phases.empty()) // Bambu Colorin: thin passes do not purge into the object
+                        volume_to_purge = layer_tools.wiping_extrusions().mark_wiping_extrusions(*this, old_filament_id, filament_id, volume_to_purge);
                 }
 
                 //During the filament change, the extruder will extrude an extra length of grab_length for the corresponding detection, so the purge can reduce this length.

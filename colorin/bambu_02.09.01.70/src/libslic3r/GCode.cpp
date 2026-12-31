@@ -17,6 +17,8 @@
 #include "MultiNozzleUtils.hpp"
 #include "GCodeReader.hpp"
 #include "FilamentMixer.hpp"
+#include "ColorinLocalZEmit.hpp" // Bambu Colorin
+#include "ImageMap/AdaptiveLocalZRenderer.hpp" // Bambu Colorin
 #include "MixedFilament.hpp" // Bambu Colorin
 #include "ImageMap/PerimeterEnvelopeRenderer.hpp" // Bambu Colorin
 
@@ -1531,6 +1533,9 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
         }
 
         if (gcodegen.writer().need_toolchange(extruder_id) || finish_layer) {
+            // Bambu Colorin: the Local-Z passes already took the last visit of this layer, tower wall included.
+            if (m_tool_change_idx > 0 && size_t(m_tool_change_idx) == m_tool_changes[m_layer_idx].size() && !gcodegen.writer().need_toolchange(extruder_id))
+                return gcode;
             if (!(size_t(m_tool_change_idx) < m_tool_changes[m_layer_idx].size())) throw Slic3r::RuntimeError("Wipe tower generation failed, possibly due to empty first layer.");
 
             if (!ignore_sparse)
@@ -1558,6 +1563,8 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
         }
 
         if (gcodegen.writer().need_toolchange(extruder_id) || finish_layer) {
+            if (m_tool_change_idx > 0 && size_t(m_tool_change_idx) == m_tool_changes[m_layer_idx].size() && !gcodegen.writer().need_toolchange(extruder_id))
+                return true; // Bambu Colorin: see tool_change()
             if (!(size_t(m_tool_change_idx) < m_tool_changes[m_layer_idx].size()))
                 throw Slic3r::RuntimeError("Wipe tower generation failed, possibly due to empty first layer.");
 
@@ -5332,6 +5339,8 @@ GCode::LayerResult GCode::process_layer(
     std::map<unsigned int, std::vector<ObjectByExtruder>> by_extruder;
     // Bambu Colorin: walls split per filament; by_extruder keeps pointers to them until the layer is written.
     std::vector<std::unique_ptr<ExtrusionEntityCollection>> colorin_split_walls;
+    // Bambu Colorin (Orca FullSpectrum 0.9.18): thin Local-Z passes; object and plan index -> filament -> extrusions.
+    std::map<std::pair<const PrintObject *, size_t>, std::map<unsigned int, std::vector<ObjectByExtruder>>> colorin_local_z;
     std::map<std::pair<const SupportLayer *, ExtrusionRole>, unsigned int> support_filaments;
     bool is_anything_overridden = const_cast<LayerTools&>(layer_tools).wiping_extrusions().is_anything_overridden();
     for (const LayerToPrint &layer_to_print : layers) {
@@ -5378,6 +5387,8 @@ GCode::LayerResult GCode::process_layer(
             if (colorin_object != nullptr && colorin_object->model_object() != nullptr && layer_tools.colorin_mixed_mgr != nullptr)
                 colorin_whole_object = ImageMap::model_whole_object_cadence_filament(*colorin_object->model_object(), *layer_tools.colorin_mixed_mgr,
                     layer_tools.colorin_num_physical, colorin_layer_index, float(layer.print_z), float(layer.height));
+            const ColorinLocalZContext colorin_local_z_ctx = colorin_object != nullptr && !layer_tools.colorin_local_z_phases.empty() ?
+                colorin_local_z_context(*colorin_object, layer) : ColorinLocalZContext();
             // We now define a strategy for building perimeters and fills. The separation
             // between regions doesn't matter in terms of printing order, as we follow
             // another logic instead:
@@ -5427,6 +5438,35 @@ GCode::LayerResult GCode::process_layer(
                         const auto *extrusions = static_cast<const ExtrusionEntityCollection*>(ee);
                         if (extrusions->entities.empty()) // This shouldn't happen but first_point() would fail.
                             continue;
+
+                        // Bambu Colorin (Orca FullSpectrum 0.9.18): the thin passes take their part, the rest keeps the nominal height.
+                        if (colorin_local_z_ctx.enabled && (! is_infill || colorin_local_z_infill_enabled(print))) {
+                            for (const ColorinLocalZPassMasks &pass : colorin_local_z_ctx.passes)
+                                for (size_t filament_id = 0; filament_id < pass.masks_by_filament.size(); ++ filament_id) {
+                                    auto clipped = colorin_local_z_clip_pass(pass, filament_id, *extrusions, ! is_infill);
+                                    if (! clipped)
+                                        continue;
+                                    const ExtrusionEntityCollection *part = clipped.get();
+                                    colorin_split_walls.emplace_back(std::move(clipped));
+                                    std::vector<ObjectByExtruder::Island> &islands = object_islands_by_extruder(
+                                        colorin_local_z[{ colorin_object, pass.plan_idx }], unsigned(filament_id), &layer_to_print - layers.data(), layers.size(), n_slices + 1);
+                                    for (size_t i = 0; i <= n_slices; ++ i) {
+                                        const bool   last       = i == n_slices;
+                                        const size_t island_idx = last ? n_slices : slices_test_order[i];
+                                        if (last || point_inside_surface(island_idx, part->first_point())) {
+                                            if (islands[island_idx].by_region.empty())
+                                                islands[island_idx].by_region.assign(print.num_print_regions(), ObjectByExtruder::Island::Region());
+                                            islands[island_idx].by_region[region.print_region_id()].append(entity_type, part, nullptr);
+                                            break;
+                                        }
+                                    }
+                                }
+                            auto base = colorin_local_z_clip_base(colorin_local_z_ctx, *extrusions, ! is_infill);
+                            if (! base)
+                                continue;
+                            extrusions = base.get();
+                            colorin_split_walls.emplace_back(std::move(base));
+                        }
 
                         // This extrusion is part of certain Region, which tells us which extruder should be used for it:
                         int correct_extruder_id = layer_tools.extruder(*extrusions, region);
@@ -5646,6 +5686,110 @@ GCode::LayerResult GCode::process_layer(
                 if (is_object_brim_layer(*obj, eid))
                     object_first_extruder.emplace(obj, eid);
             }
+        }
+    }
+
+    // Bambu Colorin (Orca FullSpectrum 0.9.18): the thin Local-Z passes print first, from the lowest up. The prime tower
+    // was planned with the same phases, so its visits come in the same order.
+    if (! layer_tools.colorin_local_z_phases.empty()) {
+        std::map<const PrintObject *, std::unique_ptr<ImageMap::AdaptiveLocalZRenderer>> adaptive_renderers;
+        gcode += "; local-z passes begin\n";
+        for (const LayerTools::ColorinLocalZPhase &phase : layer_tools.colorin_local_z_phases) {
+            struct PassInstances { const SubLayerPlan *plan; std::vector<InstanceToPrint> instances; };
+            std::vector<PassInstances> phase_instances;
+            std::set<size_t>           label_ids;
+            for (const auto &[object, plan_idx] : phase.passes) {
+                auto pass_it = colorin_local_z.find({ object, plan_idx });
+                if (pass_it == colorin_local_z.end())
+                    continue;
+                auto filament_it = pass_it->second.find(phase.filament);
+                if (filament_it == pass_it->second.end())
+                    continue;
+                phase_instances.push_back({ &object->local_z_sublayer_plan()[plan_idx],
+                    sort_print_object_instances(filament_it->second, layers, ordering, single_object_instance_idx) });
+                for (const InstanceToPrint &instance : phase_instances.back().instances)
+                    label_ids.insert(instance.label_object_id);
+            }
+            if (print.config().print_sequence == PrintSequence::ByLayer && m_enable_label_object && print.config().support_object_skip_flush.value)
+                m_filament_instances_code = label_ids.empty() ? std::string() : _encode_label_ids_to_base64(std::vector<size_t>(label_ids.begin(), label_ids.end()));
+
+            if (m_writer.need_toolchange(phase.filament)) {
+                // The tower and the change belong to the nominal height, above every pass of this layer.
+                m_nominal_z = print_z;
+                m_writer.add_object_end_labels(gcode);
+                if (std::abs(m_writer.get_position().z() - print_z) > EPSILON && m_writer.get_position().z() < print_z) {
+                    gcode += this->retract(false, false, auto_lift_type, true);
+                    gcode += m_writer.travel_to_z(print_z, "leave the Local-Z pass");
+                }
+                m_placeholder_parser.set("has_wipe_tower_this_layer", new ConfigOptionBool(has_wipe_tower));
+                if (has_wipe_tower) {
+                    if (! m_wipe_tower->is_empty_wipe_tower_gcode(*this, phase.filament, false))
+                        gcode += m_wipe_tower->tool_change(*this, phase.filament, false);
+                    m_last_processor_extrusion_role = erWipeTower;
+                } else
+                    gcode += this->set_extruder(phase.filament, print_z);
+            }
+
+            m_writer.set_avoid_z_descent_travel(true);
+            for (PassInstances &pass : phase_instances) {
+                m_nominal_z                = pass.plan->print_z;
+                m_need_change_layer_lift_z = true;
+                for (InstanceToPrint &instance_to_print : pass.instances) {
+                    const PrintInstance &inst = instance_to_print.print_object.instances()[instance_to_print.instance_id];
+                    m_config.apply(print.default_region_config());
+                    m_config.apply(instance_to_print.print_object.config(), true);
+                    m_layer = layers[instance_to_print.layer_id].layer();
+                    m_object_layer_over_raft = false;
+                    // The passes are many short pieces: planning detours around walls costs a lot and gains nothing.
+                    m_config.reduce_crossing_wall.value = false;
+                    gcode += "; OBJECT_ID: " + std::to_string(instance_to_print.label_object_id) + "\n";
+                    if (m_enable_label_object) {
+                        std::string start_str = std::string("; start printing object, unique label id: ") + std::to_string(instance_to_print.label_object_id) + "\n";
+                        if (print.is_BBL_Printer())
+                            start_str += "M624 " + _encode_label_ids_to_base64({ instance_to_print.label_object_id }) + "\n";
+                        else
+                            start_str += std::string("; printing object ") + get_instance_name(&instance_to_print.print_object, inst.id) + "\n";
+                        m_writer.set_object_start_str(start_str);
+                    }
+                    std::pair<const PrintObject *, Point> this_object_copy(&instance_to_print.print_object, inst.shift);
+                    m_last_obj_copy = this_object_copy;
+                    this->set_origin(unscale(inst.shift));
+                    if (pass.plan->adaptive_nonplanar) {
+                        std::unique_ptr<ImageMap::AdaptiveLocalZRenderer> &renderer = adaptive_renderers[&instance_to_print.print_object];
+                        if (! renderer)
+                            renderer = ImageMap::AdaptiveLocalZRenderer::create(instance_to_print.print_object);
+                        m_adaptive_local_z_renderer = renderer.get();
+                        m_adaptive_local_z_plan     = renderer ? pass.plan : nullptr;
+                    }
+                    for (ObjectByExtruder::Island &island : instance_to_print.object_by_extruder.islands) {
+                        gcode += this->extrude_perimeters(print, island.by_region);
+                        gcode += this->extrude_infill(print, island.by_region, false);
+                        gcode += this->extrude_infill(print, island.by_region, true);
+                    }
+                    m_adaptive_local_z_renderer = nullptr;
+                    m_adaptive_local_z_plan     = nullptr;
+                    if (! m_writer.empty_object_start_str())
+                        m_writer.set_object_start_str("");
+                    else if (m_enable_label_object) {
+                        std::string end_str = std::string("; stop printing object, unique label id: ") + std::to_string(instance_to_print.label_object_id) + "\n";
+                        if (print.is_BBL_Printer())
+                            end_str += "M625\n";
+                        m_writer.set_object_end_str(end_str);
+                    }
+                }
+            }
+            m_writer.set_avoid_z_descent_travel(false);
+            m_writer.add_object_end_labels(gcode);
+            get_filament_by_id(phase.filament).use_for_object = true;
+            if (first_layer)
+                m_initial_layer_extruders.insert(phase.filament);
+        }
+        gcode += "; local-z passes end\n";
+        m_nominal_z                = print_z;
+        m_need_change_layer_lift_z = true;
+        if (m_writer.get_position().z() < print_z - EPSILON) {
+            gcode += this->retract(false, false, auto_lift_type, true);
+            gcode += m_writer.travel_to_z(print_z, "leave the Local-Z pass");
         }
     }
 
@@ -6669,7 +6813,7 @@ std::string GCode::extrude_loop(ExtrusionLoop loop, std::string description, dou
     // BBS: not apply on fist layer, too small E has stick issue with hotend plate
     bool override_filament_scarf_seam_setting = m_config.override_filament_scarf_seam_setting;
     int filament_scarf_type = override_filament_scarf_seam_setting ? int(m_config.seam_slope_type.value) : FILAMENT_CONFIG(filament_scarf_seam_type);
-    bool enable_seam_slope   = ((filament_scarf_type == int(SeamScarfType::External) && !is_hole) ||
+    bool enable_seam_slope   = m_adaptive_local_z_renderer == nullptr && /* Bambu Colorin */ ((filament_scarf_type == int(SeamScarfType::External) && !is_hole) ||
                                     filament_scarf_type == int(SeamScarfType::All)) &&
                                     !m_config.spiral_mode &&
                                     (loop.role() == erExternalPerimeter ||
@@ -7571,11 +7715,29 @@ std::string GCode::_extrude(const ExtrusionPath &path, std::string description, 
 {
     std::string gcode;
 
+    // Bambu Colorin (Orca FullSpectrum 0.9.18): the height of the outer wall follows the image along the path.
+    if (m_adaptive_local_z_renderer != nullptr && m_adaptive_local_z_plan != nullptr && path.role() == erExternalPerimeter &&
+        dynamic_cast<const ExtrusionPathSloped *>(&path) == nullptr) {
+        const SubLayerPlan &plan      = *m_adaptive_local_z_plan;
+        const bool          has_cycle = plan.adaptive_cycle_z_hi > plan.adaptive_cycle_z_lo + EPSILON;
+        const std::vector<ExtrusionPathSloped> segments = m_adaptive_local_z_renderer->modulate_path(path, *m_layer, m_layer->lslices,
+            plan.adaptive_component_ids, plan.adaptive_component_weights, plan.adaptive_component_index,
+            has_cycle ? plan.adaptive_cycle_z_lo : plan.z_lo, has_cycle ? plan.adaptive_cycle_z_hi : plan.z_hi,
+            plan.adaptive_sample_z, m_config.mixed_filament_height_lower_bound.value);
+        if (! segments.empty()) {
+            for (const ExtrusionPathSloped &segment : segments)
+                gcode += this->_extrude(segment, description, speed, use_seperate_speed, is_first_slope);
+            return gcode;
+        }
+    }
+
     if (is_bridge(path.role()))
         description += " (bridge)";
 
     const ExtrusionPathSloped *sloped = dynamic_cast<const ExtrusionPathSloped *>(&path);
     const auto get_sloped_z = [&sloped, this](double z_ratio) {
+        if (sloped->local_z_modulation) // Bambu Colorin
+            return sloped->interpolate_absolute_z(z_ratio);
         const auto height = sloped->height;
         return lerp(m_nominal_z - height, m_nominal_z, z_ratio);
     };
@@ -7591,7 +7753,9 @@ std::string GCode::_extrude(const ExtrusionPath &path, std::string description, 
     // go to first point of extrusion path
     //BBS: path.first_point is 2D point. But in lazy raise case, lift z is done in travel_to function.
     //Add m_need_change_layer_lift_z when change_layer in case of no lift if m_last_pos is equal to path.first_point() by chance
-    if (!m_last_pos_defined || m_last_pos != path.first_point() || m_need_change_layer_lift_z || (sloped != nullptr && !sloped->is_flat())) {
+    if (!m_last_pos_defined || m_last_pos != path.first_point() || m_need_change_layer_lift_z || (sloped != nullptr &&
+        // Bambu Colorin: consecutive pieces of a Local-Z wall already meet at the same height
+        (sloped->local_z_modulation ? std::abs(m_writer.get_position().z() - get_sloped_z(sloped->slope_begin.z_ratio)) > 0.001 : !sloped->is_flat()))) {
         gcode += this->travel_to(
             path.first_point(),
             path.role(),

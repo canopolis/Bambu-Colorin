@@ -984,6 +984,13 @@ static void set_color_match_config_bool(PresetBundle& preset_bundle, const std::
     else if (ConfigOptionInt *option = print_config.option<ConfigOptionInt>(key))
         option->value = value ? 1 : 0;
 
+    // Bambu Colorin: these live in the process preset and have their own line in the process tab. A copy in the project
+    // would silently win over what the user sees there.
+    if (key == "dithering_local_z_mode" || key == "dithering_local_z_infill" || key == "dithering_local_z_whole_objects") {
+        preset_bundle.project_config.erase(key);
+        return;
+    }
+
     if (ConfigOptionBool *option = preset_bundle.project_config.option<ConfigOptionBool>(key))
         option->value = value;
     else if (ConfigOptionInt *option = preset_bundle.project_config.option<ConfigOptionInt>(key))

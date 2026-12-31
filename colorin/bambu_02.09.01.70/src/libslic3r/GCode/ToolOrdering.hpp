@@ -244,6 +244,37 @@ public:
     coordf_t                    colorin_layer_height = 0.;
     // 0-based filaments of a grouped wall pattern, outer wall first (Orca preserve_extruder_order).
     std::vector<unsigned int>   colorin_perimeter_order;
+
+    // Bambu Colorin: thin Local-Z passes of this layer, printed before the nominal filaments (see ColorinLocalZEmit.hpp).
+    struct ColorinLocalZPass
+    {
+        const PrintObject        *object { nullptr };
+        size_t                    plan_idx { 0 };
+        double                    print_z { 0. };
+        size_t                    group { 0 };
+        size_t                    order { 0 };
+        std::vector<unsigned int> filaments; // 0-based
+    };
+    struct ColorinLocalZPhase
+    {
+        unsigned int                                       filament { 0 }; // 0-based
+        std::vector<std::pair<const PrintObject*, size_t>> passes;         // object, index in its local_z_sublayer_plan()
+    };
+    std::vector<ColorinLocalZPass>  colorin_local_z_passes;
+    std::vector<ColorinLocalZPhase> colorin_local_z_phases;
+    bool                            colorin_nominal_needed = false; // something prints at the nominal height
+    std::vector<unsigned int>       colorin_local_z_only; // 0-based filaments that only print thin passes
+    // Filaments in the order they are loaded on this layer; one may come back several times.
+    std::vector<unsigned int> colorin_filament_visits() const
+    {
+        std::vector<unsigned int> visits;
+        for (const ColorinLocalZPhase &phase : colorin_local_z_phases)
+            visits.emplace_back(phase.filament);
+        for (unsigned int id : extruders)
+            if (visits.empty() || visits.back() != id)
+                visits.emplace_back(id);
+        return visits;
+    }
     // 1-based slot as is, or the 1-based physical filament of the innermost wall when these extrusions are infill
     // of a filament with a grouped wall pattern.
     unsigned int colorin_infill_slot(const ExtrusionEntityCollection &extrusions, const PrintRegion &region, unsigned int slot_1based, int layer_index) const;

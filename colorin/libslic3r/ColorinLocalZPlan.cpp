@@ -3191,8 +3191,11 @@ static void build_local_z_plan(PrintObject &print_object,
 
 bool colorin_local_z_requested(const PrintObject &print_object)
 {
-    const Print &print = *print_object.print();
-    return bool_from_full_config(print.full_print_config(), "dithering_local_z_mode", print.config().dithering_local_z_mode.value);
+    // As in Orca: gradients and image maps with adaptive height split on their own, the setting extends it to every mix.
+    std::vector<uint8_t> independent_rows;
+    double               full_resolution_height_mm = 0.;
+    const std::vector<uint8_t> rows = local_z_enabled_mixed_rows(print_object, independent_rows, full_resolution_height_mm);
+    return std::find(rows.begin(), rows.end(), uint8_t(1)) != rows.end();
 }
 
 void colorin_build_local_z_plan(PrintObject &print_object, const std::vector<std::vector<ExPolygons>> &segmentation, std::function<void()> throw_on_cancel)

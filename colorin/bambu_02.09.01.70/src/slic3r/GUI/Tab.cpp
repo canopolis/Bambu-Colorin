@@ -2181,6 +2181,16 @@ void Tab::on_value_change(const std::string& opt_key, const boost::any& value)
         }
     }
 
+    // Bambu Colorin (as in Orca FullSpectrum 0.9.18): the subdivision covers the infill too unless it is turned off afterwards.
+    if (m_type == Preset::TYPE_PRINT && opt_key == "dithering_local_z_mode") {
+        const bool enabled = boost::any_cast<bool>(value);
+        DynamicPrintConfig new_conf = *m_config;
+        new_conf.set_key_value("dithering_local_z_infill", new ConfigOptionBool(enabled));
+        if (!enabled)
+            new_conf.set_key_value("dithering_local_z_whole_objects", new ConfigOptionBool(false));
+        m_config_manipulation.apply(m_config, &new_conf);
+    }
+
     if (opt_key == "enable_prime_tower") {
         auto timelapse_type = m_config->option<ConfigOptionEnum<TimelapseType>>("timelapse_type");
         bool timelapse_enabled = timelapse_type->value == TimelapseType::tlSmooth;
@@ -3108,6 +3118,12 @@ void TabPrint::build()
         append_nozzle_scaled_option(optgroup, "initial_layer_print_height", "layer-height");
         // Bambu Colorin: Bambu's mixed colour sublayer is replaced by the Orca FullSpectrum engine.
         // optgroup->append_single_option_line("enable_mixed_color_sublayer");
+        // Orca FullSpectrum 0.9.18: thin passes that blend the colours of a mix inside one layer.
+        optgroup->append_single_option_line("dithering_local_z_mode");
+        optgroup->append_single_option_line("dithering_local_z_infill");
+        optgroup->append_single_option_line("dithering_local_z_whole_objects");
+        optgroup->append_single_option_line("dithering_local_z_preserve_first_layer");
+        optgroup->append_single_option_line("mixed_filament_height_lower_bound");
 
         optgroup = page->new_optgroup(L("Line width"), L"param_line_width");
         append_nozzle_scaled_option(optgroup, "line_width", "parameter/line-width");
@@ -3564,6 +3580,12 @@ void TabPrint::toggle_options()
 
     m_config_manipulation.toggle_print_fff_options(m_config, int(intptr_t(m_variant_switch->GetClientData())), m_type < Preset::TYPE_COUNT);
     toggle_project_support_z_distance_lines();
+    // Bambu Colorin: the Local-Z details only matter while the subdivision is on.
+    if (m_config->has("dithering_local_z_mode")) {
+        const bool local_z = m_config->opt_bool("dithering_local_z_mode");
+        for (const char *key : { "dithering_local_z_infill", "dithering_local_z_whole_objects", "dithering_local_z_preserve_first_layer", "mixed_filament_height_lower_bound" })
+            toggle_line(key, local_z);
+    }
 
     Field *field = m_active_page->get_field("support_style");
     auto   support_type = m_config->opt_enum<SupportType>("support_type");

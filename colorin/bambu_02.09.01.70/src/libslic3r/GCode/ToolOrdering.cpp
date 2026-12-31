@@ -1,6 +1,7 @@
 #include "Print.hpp"
 #include "ToolOrdering.hpp"
 #include "MixedFilament.hpp" // Bambu Colorin
+#include "ColorinLocalZEmit.hpp" // Bambu Colorin
 #include "ImageMap/PerimeterEnvelopeRenderer.hpp" // Bambu Colorin
 #include "Layer.hpp"
 #include "ClipperUtils.hpp"
@@ -588,6 +589,7 @@ void ToolOrdering::sort_and_build_data(const Print& print, unsigned int first_ex
     reorder_extruders_for_minimum_flush_volume(reorder_first_layer);
     this->enforce_mixed_component_order();
     colorin_enforce_perimeter_order(m_layer_tools); // Bambu Colorin
+    colorin_local_z_schedule(m_layer_tools); // Bambu Colorin
     m_sorted = true;
 
     double max_layer_height = 0.;
@@ -621,6 +623,7 @@ void ToolOrdering::sort_and_build_data(const PrintObject& object , unsigned int 
     reorder_extruders_for_minimum_flush_volume(reorder_first_layer);
     this->enforce_mixed_component_order();
     colorin_enforce_perimeter_order(m_layer_tools); // Bambu Colorin
+    colorin_local_z_schedule(m_layer_tools); // Bambu Colorin
     m_sorted = true;
 
     double max_layer_height = calc_max_layer_height(object.print()->config(), object_max_layer_height(object));
@@ -658,6 +661,7 @@ ToolOrdering::ToolOrdering(const PrintObject &object, unsigned int first_extrude
     this->collect_extruders(object, std::vector<std::pair<double, unsigned int>>());
     colorin_resolve_orca_mixed(m_layer_tools, *object.print()); // Bambu Colorin
     this->add_support_fallback_filaments();
+    colorin_local_z_collect(m_layer_tools, object); // Bambu Colorin
 
     // BBS
     // Reorder the extruders to minimize tool switches.
@@ -717,6 +721,8 @@ ToolOrdering::ToolOrdering(const Print &print, unsigned int first_extruder, bool
         this->collect_extruders(*object, per_layer_extruder_switches);
     colorin_resolve_orca_mixed(m_layer_tools, print); // Bambu Colorin
     this->add_support_fallback_filaments();
+    for (auto object : print.objects())
+        colorin_local_z_collect(m_layer_tools, *object); // Bambu Colorin
 
     // Reorder the extruders to minimize tool switches.
     std::vector<unsigned int> first_layer_tool_order;
@@ -1416,9 +1422,10 @@ void ToolOrdering::fill_wipe_tower_partitions(const PrintConfig &config, coordf_
     // Count the minimum number of tool changes per layer.
     size_t last_extruder = size_t(-1);
     for (LayerTools &lt : m_layer_tools) {
-        lt.wipe_tower_partitions = lt.extruders.size();
-        if (! lt.extruders.empty()) {
-            if (last_extruder == size_t(-1) || last_extruder == lt.extruders.front())
+        const std::vector<unsigned int> visits = lt.colorin_filament_visits(); // Bambu Colorin
+        lt.wipe_tower_partitions = visits.size();
+        if (! visits.empty()) {
+            if (last_extruder == size_t(-1) || last_extruder == visits.front())
                 // The first extruder on this layer is equal to the current one, no need to do an initial tool change.
                 -- lt.wipe_tower_partitions;
             last_extruder = lt.extruders.back();
@@ -1620,7 +1627,7 @@ void ToolOrdering::collect_extruder_statistics(bool prime_multi_material)
 
     m_all_printing_extruders.clear();
     for (const auto &lt : m_layer_tools) {
-        append(m_all_printing_extruders, lt.extruders);
+        append(m_all_printing_extruders, lt.colorin_filament_visits()); // Bambu Colorin
         sort_remove_duplicates(m_all_printing_extruders);
     }
 
