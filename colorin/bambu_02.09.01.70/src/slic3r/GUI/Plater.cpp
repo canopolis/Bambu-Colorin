@@ -9941,6 +9941,10 @@ static bool apply_external_mixed_filaments(Sidebar* sidebar, const ExternalMixed
     return true;
 }
 
+// Bambu Colorin: true while load_project opens a 3MF that is not from Bambu. m_loading_project does not serve for this:
+// load_project calls reset() before reading the file, and reset() clears it.
+static bool s_colorin_opening_foreign_project = false;
+
 // Bambu Colorin: gives an empty project the filament colours of a Prusa Colorin file, keeping the user's printer and materials.
 static bool colorin_take_filament_colours(Sidebar* sidebar, const std::vector<std::string>& colours)
 {
@@ -12637,10 +12641,13 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
                                 colorin_prusa_image = true;
                             }
                         // Opened as a project: the mixes of the previous project do not stay in the table. Files that are not from
-                        // Bambu come without open_as_project (geometry and colour only), so the loading flag tells them from an import.
-                        const bool colorin_as_project = (open_as_project || q->is_loading_project()) && total_files == 1 && q->model().objects.empty();
-                        if (colorin_prusa_image && colorin_as_project)
+                        // Bambu come without open_as_project (geometry and colour only), so load_project marks them to tell them from an import.
+                        const bool colorin_as_project = (open_as_project || s_colorin_opening_foreign_project) && total_files == 1 && q->model().objects.empty();
+                        if (colorin_prusa_image && colorin_as_project) {
                             wxGetApp().preset_bundle->project_config.set_key_value("mixed_filament_definitions", new ConfigOptionString(""));
+                            wxGetApp().preset_bundle->mixed_filaments = MixedFilamentManager();
+                            colorin_mixed_sidebar_refresh();
+                        }
                         const ConfigOptionStrings* colours = config_loaded.option<ConfigOptionStrings>("filament_colour");
                         if (colorin_prusa_image && colours != nullptr &&
                             (colorin_as_project || sidebar->combos_filament().size() < 2))
@@ -25254,7 +25261,10 @@ int Plater::load_project(wxString const &filename2,
     if (strategy & LoadStrategy::Restore)
         input_paths.push_back(into_u8(originfile));
 
+    s_colorin_opening_foreign_project = import_as_model;
+    ScopeGuard colorin_opening_guard([]() { s_colorin_opening_foreign_project = false; });
     std::vector<size_t> res = load_files(input_paths, strategy);
+    s_colorin_opening_foreign_project = false;
 
     reset_project_dirty_initial_presets();
     update_project_dirty_from_presets();
