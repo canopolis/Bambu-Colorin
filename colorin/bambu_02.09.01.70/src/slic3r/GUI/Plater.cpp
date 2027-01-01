@@ -12636,12 +12636,14 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
                                 object->config.set("extruder", 1);
                                 colorin_prusa_image = true;
                             }
-                        // Opened as a project: the mixes of the previous project do not stay in the table.
-                        if (colorin_prusa_image && open_as_project && total_files == 1 && q->model().objects.empty())
+                        // Opened as a project: the mixes of the previous project do not stay in the table. Files that are not from
+                        // Bambu come without open_as_project (geometry and colour only), so the loading flag tells them from an import.
+                        const bool colorin_as_project = (open_as_project || q->is_loading_project()) && total_files == 1 && q->model().objects.empty();
+                        if (colorin_prusa_image && colorin_as_project)
                             wxGetApp().preset_bundle->project_config.set_key_value("mixed_filament_definitions", new ConfigOptionString(""));
                         const ConfigOptionStrings* colours = config_loaded.option<ConfigOptionStrings>("filament_colour");
                         if (colorin_prusa_image && colours != nullptr &&
-                            ((open_as_project && total_files == 1 && q->model().objects.empty()) || sidebar->combos_filament().size() < 2))
+                            (colorin_as_project || sidebar->combos_filament().size() < 2))
                             colorin_take_filament_colours(sidebar, std::vector<std::string>(colours->values));
                     }
                     if (need_filament_add && !defer_filament_add)

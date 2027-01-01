@@ -4230,6 +4230,15 @@ void GLCanvas3D::reload_scene(bool refresh_immediately, bool force_full_scene_re
                         }
                         x = (float) avoided_pos(0);
                         y = (float) avoided_pos(1);
+                        {
+                            // Bambu Colorin: the spot above may still touch a part near the edge of the bed.
+                            const Vec3d plate_org = part_plate->get_origin();
+                            float wx = x + (float) plate_org.x(), wy = y + (float) plate_org.y();
+                            if (colorin_move_tower_off_parts(*part_plate, wxGetApp().plater()->model(), ppl, full_cfg_for_avoid, avoided_size, wx, wy)) {
+                                x = wx - (float) plate_org.x();
+                                y = wy - (float) plate_org.y();
+                            }
+                        }
                         ConfigOptionFloat wt_x_opt(x), wt_y_opt(y);
                         dynamic_cast<ConfigOptionFloats*>(proj_cfg.option("wipe_tower_x"))->set_at(&wt_x_opt, plate_id, 0);
                         dynamic_cast<ConfigOptionFloats*>(proj_cfg.option("wipe_tower_y"))->set_at(&wt_y_opt, plate_id, 0);
