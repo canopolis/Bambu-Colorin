@@ -1850,9 +1850,29 @@ static void normalize_mm_segmentation_to_layer_bands(PrintObject &print_object,
     }
 }
 
+// Bambu Colorin: true when the image map of every part of the object covers all of its triangles.
+static bool colorin_image_covers_object(const ModelObject &object)
+{
+    bool any = false;
+    for (const ModelVolume *volume : object.volumes) {
+        if (! volume->is_model_part())
+            continue;
+        const std::shared_ptr<const ImageMap::VolumeData> data = volume->image_map_data();
+        if (! data || data->empty() || data->triangle_bindings.size() != volume->mesh().its.indices.size())
+            return false;
+        for (const ImageMap::TriangleBinding &binding : data->triangle_bindings)
+            if (binding.zone_index >= data->zones.size() || ! data->zones[binding.zone_index].enabled)
+                return false;
+        any = true;
+    }
+    return any;
+}
+
 template<typename ThrowOnCancel>
 static inline void apply_mm_segmentation(PrintObject &print_object, ThrowOnCancel throw_on_cancel)
 {
+    // Bambu Colorin: on a model whose image covers every triangle nothing belongs to the base filament.
+    const bool colorin_full_image = colorin_image_covers_object(*print_object.model_object());
     // Returns MMU segmentation based on painting in MMU segmentation gizmo
     std::vector<std::vector<ExPolygons>> segmentation = multi_material_segmentation_by_painting(print_object, throw_on_cancel);
     assert(segmentation.size() == print_object.layer_count());
@@ -1860,7 +1880,7 @@ static inline void apply_mm_segmentation(PrintObject &print_object, ThrowOnCance
     colorin_build_local_z_plan(print_object, segmentation, throw_on_cancel); // Bambu Colorin
     tbb::parallel_for(
         tbb::blocked_range<size_t>(0, segmentation.size(), std::max(segmentation.size() / 128, size_t(1))),
-        [&print_object, &segmentation, throw_on_cancel](const tbb::blocked_range<size_t> &range) {
+        [&print_object, &segmentation, throw_on_cancel, colorin_full_image](const tbb::blocked_range<size_t> &range) {
             const auto  &layer_ranges   = print_object.shared_regions()->layer_ranges;
             double       z              = print_object.get_layer(range.begin())->slice_z;
             auto         it_layer_range = layer_range_first(layer_ranges, z);
@@ -1930,6 +1950,7 @@ static inline void apply_mm_segmentation(PrintObject &print_object, ThrowOnCance
                         bool   self_trimmed = false;
                         int    self_extruder_id = -1;
                         std::vector<bool> colorin_no_target(by_extruder.size(), false);
+                        std::vector<std::pair<int, int>> colorin_targets; // painted extruder (1-based), its region
                         for (int extruder_id = 1; extruder_id <= int(by_extruder.size()); ++ extruder_id)
                             if (ByExtruder &segmented = by_extruder[extruder_id - 1]; segmented.bbox.defined && bbox.overlap(segmented.bbox)) {
                                 // Find the target region.
@@ -1950,6 +1971,7 @@ static inline void apply_mm_segmentation(PrintObject &print_object, ThrowOnCance
                                 // Steal from this region.
                                 int         target_region_id = it_painted_region->region->print_object_region_id();
                                 ExPolygons  stolen           = intersection_ex(layerm.slices.surfaces, segmented.expolygons);
+                                colorin_targets.emplace_back(extruder_id, target_region_id);
                                 if (! stolen.empty()) {
                                     ByRegion &dst = by_region[target_region_id];
                                     if (dst.expolygons.empty()) {
@@ -1982,6 +2004,32 @@ static inline void apply_mm_segmentation(PrintObject &print_object, ThrowOnCance
                             // This could, on some models, produce bulges with the model's base color (#7109).
                             if (! mine.empty())
                                 mine = opening(union_ex(mine), float(scale_(5 * EPSILON)), float(scale_(5 * EPSILON)));
+                            // Bambu Colorin: crumbs left between the colours of a full-colour model go to the colour they touch.
+                            // Printed with the base filament they cost a whole change and purge for a tenth of a millimetre.
+                            if (! mine.empty() && colorin_full_image && self_extruder_id < 0 && ! colorin_targets.empty()) {
+                                double painted_area = 0.;
+                                for (const auto &target : colorin_targets)
+                                    painted_area += std::abs(area(by_extruder[target.first - 1].expolygons));
+                                ExPolygons crumbs = union_ex(mine);
+                                if (std::abs(area(crumbs)) < 0.1 * painted_area) {
+                                    for (ExPolygon &crumb : crumbs) {
+                                        const ExPolygons grown       = offset_ex(crumb, float(scale_(0.05)));
+                                        int              best_region = colorin_targets.front().second;
+                                        double           best_area   = -1.;
+                                        for (const auto &target : colorin_targets) {
+                                            const double shared = std::abs(area(intersection_ex(grown, by_extruder[target.first - 1].expolygons)));
+                                            if (shared > best_area) {
+                                                best_area   = shared;
+                                                best_region = target.second;
+                                            }
+                                        }
+                                        ByRegion &dst = by_region[best_region];
+                                        dst.expolygons.emplace_back(std::move(crumb));
+                                        dst.needs_merge = true;
+                                    }
+                                    mine.clear();
+                                }
+                            }
                             if (! mine.empty()) {
                                 ByRegion &dst = by_region[layerm.region().print_object_region_id()];
                                 if (dst.expolygons.empty()) {

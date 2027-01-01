@@ -1494,6 +1494,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         // Bambu Colorin (Orca FullSpectrum 0.9.18)
         FullSpectrum3mf::CanonicalBindingContext m_fullspectrum_bindings;
         FullSpectrum3mf::ArchiveImportState m_fullspectrum_import;
+        std::vector<std::pair<ModelVolume*, ModelVolume*>> m_colorin_mesh_copies; // copy, volume it shares the mesh with
 
         bool m_collect_external_mixed { false };
         ExternalMixedFilamentInfo m_external_mixed;
@@ -1756,6 +1757,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         m_objects_metadata.clear();
         m_fullspectrum_bindings.model_objects_by_3mf_id.clear();
         m_fullspectrum_bindings.model_volumes_by_3mf_id.clear();
+        m_colorin_mesh_copies.clear();
         m_curr_metadata_name.clear();
         m_curr_characters.clear();
 
@@ -1798,6 +1800,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         m_objects_metadata.clear();
         m_fullspectrum_bindings.model_objects_by_3mf_id.clear();
         m_fullspectrum_bindings.model_volumes_by_3mf_id.clear();
+        m_colorin_mesh_copies.clear();
         m_layer_heights_profiles.clear();
         m_layer_config_ranges.clear();
         m_brim_ear_points.clear();
@@ -3179,6 +3182,14 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         } else if (!warning.empty()) {
             BOOST_LOG_TRIVIAL(warning) << "FullSpectrum 3MF canonical import warning: " << warning;
         }
+
+        // Bambu Colorin: copies of a full-colour model share its mesh in the file and only one of them carries the image.
+        for (const auto &copy : m_colorin_mesh_copies)
+            if (copy.first->has_image_map_data() && ! copy.second->has_image_map_data())
+                copy.second->assign_image_map_data(*copy.first);
+        for (const auto &copy : m_colorin_mesh_copies)
+            if (! copy.first->has_image_map_data() && copy.second->has_image_map_data())
+                copy.first->assign_image_map_data(*copy.second);
     }
 
     // Only picks the physical colours / types and the mixed filament definitions out of a third-party
@@ -5871,6 +5882,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
             else {
                 //create volume to use shared mesh
                 volume = object.add_volume_with_shared_mesh(*shared_volume);
+                m_colorin_mesh_copies.emplace_back(volume, shared_volume);
                 BOOST_LOG_TRIVIAL(info) << boost::format("create volume using shared_mesh %1%")%shared_volume;
             }
             // stores the volume matrix taken from the metadata, if present
@@ -7519,6 +7531,10 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                 auto volume_id_it = obj_metadata.second.volumes_objectID.find(volume);
                 if (volume_id_it == obj_metadata.second.volumes_objectID.end())
                     continue;
+                // Bambu Colorin: a copy that shares the mesh of another volume is stored without an id of its own.
+                // It has the same image, which the importer takes from that volume.
+                if (m_share_mesh && volume_id_it->second == 0)
+                    continue;
 
                 FullSpectrum3mf::VolumeBindingInput input;
                 input.model_object_id = obj_metadata.second.object_id;
@@ -7983,7 +7999,8 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                                 if ((shared_volume->supported_facets.equals(volume->supported_facets))
                                     && (shared_volume->fuzzy_skin_facets.equals(volume->fuzzy_skin_facets))
                                     && (shared_volume->seam_facets.equals(volume->seam_facets))
-                                    && (shared_volume->mmu_segmentation_facets.equals(volume->mmu_segmentation_facets)))
+                                    && (shared_volume->mmu_segmentation_facets.equals(volume->mmu_segmentation_facets))
+                                    && shared_volume->image_map_data_matches(*volume)) // Bambu Colorin: same mesh, same image
                                 {
                                     auto data = iter->second.first;
                                     const_cast<_BBS_3MF_Exporter *>(this)->m_volume_paths.insert({volume, {data->sub_path, data->volumes_objectID.find(iter->second.second)->second}});
