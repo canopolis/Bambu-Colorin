@@ -10804,6 +10804,8 @@ public:
     // BBS: backup & restore
     using LoadProgressCallback = std::function<bool(int, const wxString&)>;
     std::vector<size_t> load_files(const std::vector<fs::path>& input_files, LoadStrategy strategy, bool ask_multi = false);
+    void colorin_clear_towers(const std::vector<size_t>& obj_idxs);
+    void colorin_settle_imported(const std::vector<size_t>& obj_idxs);
     std::vector<size_t> load_model_objects(const ModelObjectPtrs& model_objects, bool allow_negative_z = false,
                                            bool split_object = false, LoadProgressCallback progress_callback = {});
 
@@ -14019,6 +14021,8 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
         if (!silence) wxGetApp().app_config->update_skein_dir(input_files[input_files.size() - 1].parent_path().make_preferred().string());
         // XXX: Plater.pm had @loaded_files, but didn't seem to fill them with the filenames...
     }
+    if (load_model && !load_config)
+        colorin_settle_imported(obj_idxs); // Bambu Colorin
     // automatic selection of added objects
     if (!obj_idxs.empty() && view3D != nullptr) {
         // update printable state for new volumes on canvas3D
@@ -14086,6 +14090,92 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
 }
 
  #define AUTOPLACEMENT_ON_LOAD
+
+// Bambu Colorin: new objects go to the middle of the bed, where the tower of the previous ones may already be.
+// Projects keep the tower where the file says.
+void Plater::priv::colorin_clear_towers(const std::vector<size_t>& obj_idxs)
+{
+    if (q->is_loading_project() || !wxGetApp().is_editor() || q->only_gcode_mode())
+        return;
+    DynamicPrintConfig& project_config = wxGetApp().preset_bundle->project_config;
+    ConfigOptionFloats* tower_x = project_config.opt<ConfigOptionFloats>("wipe_tower_x");
+    ConfigOptionFloats* tower_y = project_config.opt<ConfigOptionFloats>("wipe_tower_y");
+    if (tower_x == nullptr || tower_y == nullptr)
+        return;
+    const DynamicPrintConfig full_config = wxGetApp().preset_bundle->full_config();
+    bool moved = false;
+    for (int plate_id = 0; plate_id < partplate_list.get_plate_count(); ++plate_id) {
+        PartPlate* plate = partplate_list.get_plate(plate_id);
+        if (plate == nullptr || !plate->is_wipe_tower_placed() ||
+            std::none_of(obj_idxs.begin(), obj_idxs.end(), [plate](size_t idx) { return plate->contain_instance(int(idx), 0); }) ||
+            plate->get_extruders(true).size() < 2)
+            continue;
+        moved |= ensure_wipe_tower_clears_forbidden_regions(*plate, plate_id, model, partplate_list, *tower_x, *tower_y, full_config);
+    }
+    if (moved)
+        update();
+}
+
+// Bambu Colorin: Bambu only checks that the middle of an imported object falls on a free point, so it could land on top of
+// another one. Moves it to the nearest spot of the plate where it fits. Several objects of one file keep their arrangement.
+void Plater::priv::colorin_settle_imported(const std::vector<size_t>& obj_idxs)
+{
+    std::vector<size_t> added;
+    for (const size_t idx : obj_idxs)
+        if (idx < model.objects.size() && model.objects[idx]->instances.size() == 1)
+            added.push_back(idx);
+    PartPlate* plate = partplate_list.get_curr_plate();
+    if (added.empty() || added.size() != obj_idxs.size() || plate == nullptr)
+        return;
+    const Vec2d first = model.objects[added.front()]->instances.front()->get_offset().head<2>();
+    for (const size_t idx : added)
+        if ((model.objects[idx]->instances.front()->get_offset().head<2>() - first).norm() > 1.)
+            return;
+
+    const double        gap = 4., step = 2.;
+    const BoundingBoxf3 bed = plate->get_build_volume();
+    std::vector<BoundingBoxf3> taken;
+    for (size_t i = 0; i < model.objects.size(); ++i)
+        if (std::find(added.begin(), added.end(), i) == added.end())
+            for (size_t n = 0; n < model.objects[i]->instances.size(); ++n)
+                taken.emplace_back(model.objects[i]->instance_bounding_box(n));
+    for (const BoundingBoxf3& area : plate->get_exclude_areas())
+        taken.emplace_back(area);
+    bool moved = false;
+    for (const size_t idx : added) {
+        ModelObject*        object = model.objects[idx];
+        const BoundingBoxf3 box    = object->instance_bounding_box(0);
+        const auto touches = [&](double dx, double dy) {
+            return std::any_of(taken.begin(), taken.end(), [&](const BoundingBoxf3& other) {
+                return box.min.x() + dx - gap < other.max.x() && box.max.x() + dx + gap > other.min.x() &&
+                       box.min.y() + dy - gap < other.max.y() && box.max.y() + dy + gap > other.min.y();
+            });
+        };
+        double best = std::numeric_limits<double>::max(), best_x = 0., best_y = 0.;
+        if (touches(0., 0.)) {
+            for (double y = bed.min.y() + 1.; y + box.size().y() <= bed.max.y() - 1.; y += step)
+                for (double x = bed.min.x() + 1.; x + box.size().x() <= bed.max.x() - 1.; x += step) {
+                    const double dx = x - box.min.x(), dy = y - box.min.y(), distance = dx * dx + dy * dy;
+                    if (distance < best && !touches(dx, dy)) {
+                        best   = distance;
+                        best_x = dx;
+                        best_y = dy;
+                    }
+                }
+            if (best != std::numeric_limits<double>::max()) { // otherwise the bed is full: it stays for the user to arrange
+                ModelInstance* instance = object->instances.front();
+                instance->set_offset(instance->get_offset() + Vec3d(best_x, best_y, 0.));
+                object->invalidate_bounding_box();
+                partplate_list.notify_instance_update(int(idx), 0);
+                moved = true;
+            }
+        }
+        taken.emplace_back(object->instance_bounding_box(0));
+    }
+    if (moved)
+        update();
+    colorin_clear_towers(obj_idxs);
+}
 
 std::vector<size_t> Plater::priv::load_model_objects(const ModelObjectPtrs& model_objects, bool allow_negative_z,
                                                      bool split_object, LoadProgressCallback progress_callback)
@@ -14246,6 +14336,7 @@ std::vector<size_t> Plater::priv::load_model_objects(const ModelObjectPtrs& mode
         PERF_TRACE("Rendering Object loaded");
         update();
     }
+    colorin_clear_towers(obj_idxs); // Bambu Colorin
     // Update InfoItems in ObjectList after update() to use of a correct value of the GLCanvas3D::is_sinking(),
     // which is updated after a view3D->reload_scene(false, flags & (unsigned int)UpdateParams::FORCE_FULL_SCREEN_REFRESH) call
     for (const size_t idx : obj_idxs)
