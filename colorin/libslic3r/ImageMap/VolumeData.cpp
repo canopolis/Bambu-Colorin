@@ -235,7 +235,7 @@ size_t stitch_perimeter_modulation_uv_cracks(const TriangleMesh &mesh, VolumeDat
         if (asset.width < 2 || asset.height < 2)
             continue;
         // Bambu Colorin: neighbours in an image drawn by reproject() are different parts of the model, not cracks.
-        if (asset.stable_id.rfind("colorin-baked", 0) == 0)
+        if (asset.display_name == "colorin-baked")
             continue;
         const Vec2f pixel_scale(float(asset.width - 1), float(asset.height - 1));
         const Vec2f first_gap = (second.source.uvs[second_use.first_corner] - first.source.uvs[first_use.first_corner]).cwiseProduct(pixel_scale);

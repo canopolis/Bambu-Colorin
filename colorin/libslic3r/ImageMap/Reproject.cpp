@@ -310,7 +310,7 @@ std::shared_ptr<const VolumeData> reproject(const std::vector<ReprojectSource>& 
         const size_t rows    = ((baked.size() + 1) / 2 + columns - 1) / columns;
         TextureAsset image;
         image.stable_id    = free_id(out.texture_assets, "colorin-baked");
-        image.display_name = "Bambu Colorin";
+        image.display_name = "colorin-baked"; // the only name a saved project keeps, see stitch_perimeter_modulation_uv_cracks()
         image.width        = uint32_t(columns * cell);
         image.height       = uint32_t(rows * cell);
         image.rgba.assign(size_t(image.width) * size_t(image.height) * 4, 255);
