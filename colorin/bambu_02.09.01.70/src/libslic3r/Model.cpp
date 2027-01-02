@@ -1,3 +1,4 @@
+#include "ImageMap/Reproject.hpp"
 #include "Model.hpp"
 #include "PerfTrace.hpp"
 #include "libslic3r.h"
@@ -2934,6 +2935,15 @@ ModelObjectPtrs ModelObject::merge_volumes(std::vector<int>& vol_indeces)
             vol->supported_facets, vol->seam_facets,
             vol->mmu_segmentation_facets, vol->fuzzy_skin_facets,
             nullptr, nullptr, nullptr, /*concatenated_result=*/true);
+    {
+        // Bambu Colorin: the image too. add_volume() centred the merged mesh.
+        std::vector<ImageMap::ReprojectSource> colorin_sources;
+        for (int i : vol_indeces)
+            if (!volumes[i]->mesh().empty())
+                colorin_sources.push_back({volumes[i]->mesh_shared_ptr(), volumes[i]->image_map_data(),
+                                           Geometry::translation_transform(-vol->source.mesh_offset) * volumes[i]->get_matrix()});
+        vol->assign_image_map_data(ImageMap::reproject(colorin_sources, vol->mesh()));
+    }
     for (int i : vol_indeces)
         if (!volumes[i]->mesh().empty())
             volumes[i]->reset_mesh();
@@ -3281,6 +3291,29 @@ bool ModelVolume::set_image_map_data(ImageMap::VolumeData data)
     return true;
 }
 
+void ModelVolume::colorin_replace_mesh(std::shared_ptr<const TriangleMesh> mesh)
+{
+    const std::shared_ptr<const TriangleMesh> old_mesh = m_mesh;
+    m_mesh = std::move(mesh);
+    if (!m_image_map_data || m_image_map_data->empty() || !old_mesh || !m_mesh || old_mesh == m_mesh || old_mesh->its.indices.empty() ||
+        m_image_map_data->topology_fingerprint == ImageMap::topology_fingerprint(*m_mesh))
+        return;
+    // Data which belongs to neither mesh cannot be placed.
+    m_image_map_data = m_image_map_data->topology_fingerprint == ImageMap::topology_fingerprint(*old_mesh) ?
+                           ImageMap::reproject({{old_mesh, m_image_map_data}}, *m_mesh) : nullptr;
+}
+
+// Same mesh moved by trafo. A mirrored one has its triangles turned around, so the image corners change too.
+void ModelVolume::colorin_transform_mesh(TriangleMesh &&mesh, const Transform3d &trafo)
+{
+    std::shared_ptr<const ImageMap::VolumeData> image = std::move(m_image_map_data);
+    m_image_map_data.reset();
+    if (image && image->topology_fingerprint != ImageMap::topology_fingerprint(mesh))
+        image = ImageMap::reproject({{m_mesh, image, trafo}}, mesh);
+    this->set_mesh(std::move(mesh));
+    m_image_map_data = std::move(image);
+}
+
 bool ModelVolume::image_map_data_matches(const ModelVolume &other) const
 {
     if (m_image_map_data == other.m_image_map_data)
@@ -3319,6 +3352,8 @@ bool ModelVolume::reproject_paint_keep(const TriangleMesh &new_mesh,
     // matters here.
     const ModelInstance *instance = (this->object != nullptr && !this->object->instances.empty())
         ? this->object->instances.front() : nullptr;
+    if (this->has_image_map_data())
+        out.image_map = ImageMap::reproject({{m_mesh, m_image_map_data}}, new_mesh);
     const Transform3d dst_world_matrix =
         (instance != nullptr ? instance->get_transformation().get_matrix_no_offset() : Transform3d::Identity()) *
         this->get_matrix();
@@ -3335,7 +3370,11 @@ void ModelVolume::commit_mesh_keep_paint(PaintKeepPrepared &&prepared)
     // Commit. assign() transfers only the annotation payload and bumps the
     // timestamp, preserving each layer's stable ObjectID (which the undo/redo
     // stack keys on) instead of replacing the whole object.
+    if (prepared.image_map)
+        m_image_map_data.reset();
     this->set_mesh(std::move(prepared.mesh));
+    if (prepared.image_map)
+        m_image_map_data = std::move(prepared.image_map);
     this->supported_facets.assign(std::move(prepared.supported));
     this->seam_facets.assign(std::move(prepared.seam));
     this->mmu_segmentation_facets.assign(std::move(prepared.mmu));
@@ -3769,6 +3808,19 @@ size_t ModelVolume::split(unsigned int max_extruders, float scale_det)
         tris_fuzzy_strs.emplace_back(fuzzy_skin_facets.get_triangle_as_string(i));
     }
     int last_all_mesh_face_count = 0;
+    // Bambu Colorin: every part takes the colours of its own triangles.
+    const std::shared_ptr<const TriangleMesh>          colorin_mesh  = m_mesh;
+    const std::shared_ptr<const ImageMap::VolumeData>  colorin_image = m_image_map_data;
+    m_image_map_data.reset();
+    const auto colorin_part_image = [&](const TriangleMesh &part, const std::unordered_map<int, int> &ship) {
+        if (!colorin_image || colorin_image->empty())
+            return std::shared_ptr<const ImageMap::VolumeData>();
+        std::vector<int> origin(part.its.indices.size(), -1);
+        for (const auto &[face, source] : ship)
+            if (face >= 0 && size_t(face) < origin.size())
+                origin[face] = source;
+        return ImageMap::reproject({{colorin_mesh, colorin_image}}, part, &origin);
+    };
     for (TriangleMesh &mesh : meshes) {
         if (mesh.empty())
             // Repair may have removed unconnected triangles, thus emptying the mesh.
@@ -3776,6 +3828,7 @@ size_t ModelVolume::split(unsigned int max_extruders, float scale_det)
         auto cur_face_count = mesh.its.indices.size();
         if (idx == 0) {
             this->set_mesh(std::move(mesh));
+            m_image_map_data = colorin_part_image(this->mesh(), ships[idx]);
             this->calculate_convex_hull();
             this->invalidate_convex_hull_2d();
             // Assign a new unique ID, so that a new GLVolume will be generated.
@@ -3805,6 +3858,7 @@ size_t ModelVolume::split(unsigned int max_extruders, float scale_det)
             }
         } else {
             auto new_mv =new ModelVolume(object, *this, std::move(mesh));
+            new_mv->m_image_map_data = colorin_part_image(new_mv->mesh(), ships[idx]);
             this->object->volumes.insert(this->object->volumes.begin() + (++ivolume), new_mv);
             for (size_t i = 0; i < new_mv->mesh_ptr()->its.indices.size(); i++) {
                 if (ships[idx].find(i) != ships[idx].end()) {
@@ -3939,7 +3993,7 @@ void ModelVolume::transform_this_mesh(const Transform3d &mesh_trafo, bool fix_le
 {
 	TriangleMesh mesh = this->mesh();
 	mesh.transform(mesh_trafo, fix_left_handed);
-	this->set_mesh(std::move(mesh));
+	this->colorin_transform_mesh(std::move(mesh), mesh_trafo);
     TriangleMesh convex_hull = this->get_convex_hull();
     convex_hull.transform(mesh_trafo, fix_left_handed);
     m_convex_hull = std::make_shared<TriangleMesh>(std::move(convex_hull));
@@ -3951,7 +4005,9 @@ void ModelVolume::transform_this_mesh(const Matrix3d &matrix, bool fix_left_hand
 {
 	TriangleMesh mesh = this->mesh();
 	mesh.transform(matrix, fix_left_handed);
-	this->set_mesh(std::move(mesh));
+	Transform3d trafo = Transform3d::Identity();
+	trafo.linear() = matrix;
+	this->colorin_transform_mesh(std::move(mesh), trafo);
     TriangleMesh convex_hull = this->get_convex_hull();
     convex_hull.transform(matrix, fix_left_handed);
     m_convex_hull = std::make_shared<TriangleMesh>(std::move(convex_hull));

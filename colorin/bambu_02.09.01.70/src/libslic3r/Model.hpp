@@ -867,6 +867,8 @@ struct PaintKeepPrepared {
     FacetsAnnotation seam;
     FacetsAnnotation mmu;
     FacetsAnnotation fuzzy;
+    // Bambu Colorin: colours of the image for the new mesh.
+    std::shared_ptr<const ImageMap::VolumeData> image_map;
 };
 
 struct RaycastResult
@@ -1001,12 +1003,13 @@ public:
     const TriangleMesh* mesh_ptr() const { return m_mesh.get(); }
     // Bambu Colorin: shared mesh pointer (Orca mesh_ptr() returns shared_ptr)
     std::shared_ptr<const TriangleMesh> mesh_shared_ptr() const { return m_mesh; }
-    void                set_mesh(const TriangleMesh &mesh) { m_mesh = std::make_shared<const TriangleMesh>(mesh); }
-    void                set_mesh(TriangleMesh &&mesh) { m_mesh = std::make_shared<const TriangleMesh>(std::move(mesh)); }
-    void                set_mesh(const indexed_triangle_set &mesh) { m_mesh = std::make_shared<const TriangleMesh>(mesh); }
-    void                set_mesh(indexed_triangle_set &&mesh) { m_mesh = std::make_shared<const TriangleMesh>(std::move(mesh)); }
-    void                set_mesh(std::shared_ptr<const TriangleMesh> &mesh) { m_mesh = mesh; }
-    void                set_mesh(std::unique_ptr<const TriangleMesh> &&mesh) { m_mesh = std::move(mesh); }
+    // Bambu Colorin: with other triangles the colours of the image are placed again, see colorin_replace_mesh().
+    void                set_mesh(const TriangleMesh &mesh) { colorin_replace_mesh(std::make_shared<const TriangleMesh>(mesh)); }
+    void                set_mesh(TriangleMesh &&mesh) { colorin_replace_mesh(std::make_shared<const TriangleMesh>(std::move(mesh))); }
+    void                set_mesh(const indexed_triangle_set &mesh) { colorin_replace_mesh(std::make_shared<const TriangleMesh>(mesh)); }
+    void                set_mesh(indexed_triangle_set &&mesh) { colorin_replace_mesh(std::make_shared<const TriangleMesh>(std::move(mesh))); }
+    void                set_mesh(std::shared_ptr<const TriangleMesh> &mesh) { colorin_replace_mesh(mesh); }
+    void                set_mesh(std::unique_ptr<const TriangleMesh> &&mesh) { colorin_replace_mesh(std::shared_ptr<const TriangleMesh>(std::move(mesh))); }
 	void				reset_mesh() { m_mesh = std::make_shared<const TriangleMesh>(); }
     // Bambu Colorin (Orca FullSpectrum 0.9.18)
     bool                set_image_map_data(ImageMap::VolumeData data);
@@ -1015,6 +1018,7 @@ public:
     std::shared_ptr<const ImageMap::VolumeData> image_map_data() const { return m_image_map_data; }
     bool                image_map_data_matches(const ModelVolume &other) const;
     void                assign_image_map_data(const ModelVolume &other) { m_image_map_data = other.m_image_map_data; }
+    void                assign_image_map_data(std::shared_ptr<const ImageMap::VolumeData> data) { m_image_map_data = std::move(data); }
     const std::shared_ptr<const TriangleMesh> &get_mesh_shared_ptr() const { return m_mesh; }
     // Configuration parameters specific to an object model geometry or a modifier volume,
     // overriding the global Slic3r settings and the ModelObject settings.
@@ -1239,6 +1243,9 @@ private:
     // The triangular model.
     std::shared_ptr<const TriangleMesh> m_mesh;
     std::shared_ptr<const ImageMap::VolumeData> m_image_map_data;
+    // The new mesh is in the same coordinates as the old one.
+    void colorin_replace_mesh(std::shared_ptr<const TriangleMesh> mesh);
+    void colorin_transform_mesh(TriangleMesh &&mesh, const Transform3d &trafo);
     // Is it an object to be printed, or a modifier volume?
     ModelVolumeType                 	m_type;
     t_model_material_id             	m_material_id;
