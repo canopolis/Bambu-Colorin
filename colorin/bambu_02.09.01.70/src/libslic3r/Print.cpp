@@ -514,12 +514,18 @@ std::vector<int> colorin_physical_filaments(const ModelVolume &volume, const std
     if (volume.is_model_part())
         if (const std::shared_ptr<const ImageMap::VolumeData> image_map = volume.image_map_data(); image_map && !image_map->empty())
             for (const ImageMap::Zone &zone : image_map->zones)
-                if (zone.enabled)
+                if (zone.enabled) {
+                    // Adaptive solves the colour at every point with all the filaments, not only with the ones of its palette
+                    // (same as in PrintApply): white was printed while the tower in Prepare did not count it.
+                    if (zone.render_mode == ImageMap::RenderMode::AdaptiveLocalizedCycles)
+                        for (size_t id = 1; id <= num_physical; ++id)
+                            out.push_back(int(id));
                     for (const ImageMap::PaletteEntry &entry : zone.palette) {
                         const std::optional<unsigned int> id = entry.mixed_filament_stable_id == 0 ? std::nullopt :
                             mgr.filament_id_from_stable_id(entry.mixed_filament_stable_id, num_physical);
                         add_filament(id ? *id : entry.fallback_filament_id);
                     }
+                }
     sort_remove_duplicates(out);
     return out;
 }
