@@ -16273,12 +16273,29 @@ void Plater::priv::update_sla_scene()
     this->update_restart_background_process(true, true);
 }
 
+// Bambu Colorin: read again with the same reader as the import. The one of Bambu turns OBJ and GLB files, so the model came back in
+// another position and the colours landed in the wrong places.
+static bool colorin_read_again(const std::string &path, Model &model)
+{
+    if (!boost::algorithm::iends_with(path, ".obj") && !colorin_is_assimp_color_mesh_file(path))
+        return false;
+    bool cancelled = false;
+    model          = colorin_read_obj_with_color(path, ObjImportColorFn{}, ObjImageMapProgressFn{}, cancelled);
+    model.add_default_instances();
+    return true;
+}
+
 // Bambu Colorin: a model read again from disk, or replaced by another file, takes the colours the old one had.
 static void colorin_keep_image(const ModelVolume &old_volume, ModelVolume &new_volume)
 {
-    if (old_volume.has_image_map_data() && !new_volume.has_image_map_data())
-        new_volume.assign_image_map_data(ImageMap::reproject({{old_volume.mesh_shared_ptr(), old_volume.image_map_data(),
-                                                               new_volume.get_matrix().inverse() * old_volume.get_matrix()}}, new_volume.mesh()));
+    if (!old_volume.has_image_map_data() || new_volume.has_image_map_data())
+        return;
+    // Same model (maybe simplified): one mesh over the other, whatever happened to the position of the volume.
+    const BoundingBoxf3 old_box = old_volume.mesh().bounding_box(), new_box = new_volume.mesh().bounding_box();
+    Transform3d         to_new  = new_volume.get_matrix().inverse() * old_volume.get_matrix();
+    if ((old_box.size() - new_box.size()).cwiseAbs().maxCoeff() < 0.02 * new_box.size().maxCoeff())
+        to_new = Geometry::translation_transform(new_box.center() - old_box.center());
+    new_volume.assign_image_map_data(ImageMap::reproject({{old_volume.mesh_shared_ptr(), old_volume.image_map_data(), to_new}}, new_volume.mesh()));
 }
 
 bool Plater::priv::replace_volume_with_stl(int object_idx, int volume_idx, const fs::path& new_path, const std::string& snapshot)
@@ -16326,7 +16343,8 @@ bool Plater::priv::replace_volume_with_stl(int object_idx, int volume_idx, const
                     }
                     Slic3r::GUI::show_info(nullptr, msg, _L("Unclosed Shell Warning"));
                 });
-        }else {
+        } else if (colorin_read_again(path, new_model)) {
+        } else {
             new_model = Model::read_from_file(path, nullptr, nullptr, LoadStrategy::AddDefaultInstances | LoadStrategy::LoadModel);
         }
 
@@ -16665,7 +16683,8 @@ void Plater::priv::reload_from_disk()
                 double angle = string_to_double_decimal_point(wxGetApp().app_config->get("angle_defletion"));
                 bool   is_split = wxGetApp().app_config->get_bool("is_split_compound");
                 new_model       = Model::read_from_step(path, LoadStrategy::AddDefaultInstances | LoadStrategy::LoadModel, nullptr, nullptr, nullptr, linear, angle, is_split);
-            }else {
+            } else if (colorin_read_again(path, new_model)) {
+            } else {
                 new_model = Model::read_from_file(path, nullptr, nullptr, LoadStrategy::AddDefaultInstances | LoadStrategy::LoadModel, &plate_data, &project_presets, nullptr, nullptr, nullptr, nullptr, nullptr, 0);
             }
 

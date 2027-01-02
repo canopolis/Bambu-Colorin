@@ -8,7 +8,7 @@
 #include <tbb/parallel_for.h>
 
 #include <algorithm>
-#include <atomic>
+#include <array>
 #include <cmath>
 #include <limits>
 
@@ -319,6 +319,7 @@ std::shared_ptr<const VolumeData> reproject(const std::vector<ReprojectSource>& 
         const Vec2f   lower[3]{{1.f, 1.f}, {side - 3.f, 1.f}, {1.f, side - 3.f}};
         const Vec2f   upper[3]{{side - 1.f, side - 1.f}, {3.f, side - 1.f}, {side - 1.f, 3.f}};
 
+        const bool coarse = cell == 8 && baked.size() > 300000;
         std::vector<TriangleBinding> bindings(baked.size());
         tbb::parallel_for(tbb::blocked_range<size_t>(0, baked.size(), 64), [&](const tbb::blocked_range<size_t>& range) {
             for (size_t n = range.begin(); n < range.end(); ++n) {
@@ -359,10 +360,19 @@ std::shared_ptr<const VolumeData> reproject(const std::vector<ReprojectSource>& 
                 };
                 RGBA fallback{1.f, 1.f, 1.f, 1.f};
                 colour(origin.source, origin.face, Vec3f(1.f / 3.f, 1.f / 3.f, 1.f / 3.f), fallback);
+                std::array<bool, 16>                   sampled{};
+                std::array<std::array<uint8_t, 3>, 16> samples{};
                 for (size_t y = 0; y < cell; ++y)
                     for (size_t x = 0; x < cell; ++x) {
                         if ((x + y + 1 < cell) != first)
                             continue;
+                        // With so many triangles four pixels share one sample: the search of the surface is what takes the time.
+                        const size_t block = y / 2 * (cell / 2) + x / 2;
+                        uint8_t*     pixel = image.rgba.data() + ((top + y) * size_t(image.width) + left + x) * 4;
+                        if (coarse && sampled[block]) {
+                            std::copy_n(samples[block].begin(), 3, pixel);
+                            continue;
+                        }
                         const Vec2f d = Vec2f(float(x) + 0.5f, float(y) + 0.5f) - corner[0];
                         const float b = (d.x() * v.y() - d.y() * v.x()) / (u.x() * v.y() - u.y() * v.x());
                         const float c = (u.x() * d.y() - u.y() * d.x()) / (u.x() * v.y() - u.y() * v.x());
@@ -376,9 +386,12 @@ std::shared_ptr<const VolumeData> reproject(const std::vector<ReprojectSource>& 
                             if (hit.source >= 0)
                                 colour(hit.source, hit.face, inside(sources[hit.source].barycentric(hit.face, hit.point)), value);
                         }
-                        uint8_t* pixel = image.rgba.data() + ((top + y) * size_t(image.width) + left + x) * 4;
                         for (size_t channel = 0; channel < 3; ++channel)
                             pixel[channel] = to_byte(value[channel]);
+                        if (coarse) {
+                            sampled[block] = true;
+                            std::copy_n(pixel, 3, samples[block].begin());
+                        }
                     }
 
                 TriangleBinding& binding = bindings[n];
