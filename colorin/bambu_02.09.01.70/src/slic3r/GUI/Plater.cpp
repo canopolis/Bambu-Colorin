@@ -7004,10 +7004,60 @@ void Sidebar::on_filaments_delete(size_t filament_id)
     colorin_mixed_sidebar_refresh(); // Bambu Colorin: drop the mixes of the removed filament
 }
 
+// Bambu Colorin: how many filaments fit in the heads of a printer with one nozzle and a head changer (7 in the P3C, 9 in the H3C), counted
+// when the plate or the list has "used" of them. 0: no such limit, because the printer has no heads or an AMS feeds one of them.
+static size_t colorin_heads_exceeded(size_t used)
+{
+    const PresetBundle *bundle = wxGetApp().preset_bundle;
+    if (bundle == nullptr)
+        return 0;
+    const DynamicPrintConfig &printer   = bundle->printers.get_edited_preset().config;
+    const auto               *diameters = printer.option<ConfigOptionFloatsNullable>("nozzle_diameter");
+    const auto               *heads     = printer.option<ConfigOptionIntsNullable>("extruder_max_nozzle_count");
+    if (diameters == nullptr || diameters->values.size() != 1 || heads == nullptr || heads->values.size() != 1 || heads->is_nil(0))
+        return 0;
+    const int count = heads->values.front();
+    // The full configuration is slow to build, so it is the last thing to look at.
+    if (count <= 1 || used <= size_t(count) || get_effective_ams_nozzle_idx(bundle->full_config()) >= 0)
+        return 0;
+    return size_t(count);
+}
+
+static bool colorin_spanish() { return wxGetApp().current_language_code_safe().StartsWith("es"); }
+
+static wxString colorin_printer_name()
+{
+    return from_u8(wxGetApp().preset_bundle->printers.get_edited_preset().config.opt_string("printer_model"));
+}
+
+// The plate needs more filaments than the printer has heads.
+static wxString colorin_too_many_filaments(const PartPlate *plate)
+{
+    if (plate == nullptr || wxGetApp().plater() == nullptr || wxGetApp().plater()->only_gcode_mode() || !plate->has_printable_instances())
+        return {};
+    const size_t used  = plate->get_extruders(true).size();
+    const size_t heads = colorin_heads_exceeded(used);
+    if (heads == 0)
+        return {};
+    return wxString::Format(colorin_spanish() ?
+                                from_u8("Esta placa usa %d filamentos y la %s tiene %d cabezales. No se puede rebanar: quita filamentos o usa menos colores.") :
+                                wxString("This plate uses %d filaments and the %s has %d heads. It cannot be sliced: remove filaments or use fewer colors."),
+                            int(used), colorin_printer_name(), int(heads));
+}
+
 void Sidebar::add_filament() {
     // Physical and mixed filaments have separate caps; combos_filament holds the physical rows only.
     if (p->combos_filament.size() >= MAX_PHYSICAL_FILAMENT_COUNT) return;
     if (wxGetApp().preset_bundle->filament_presets.size() >= MAX_FILAMENT_COUNT) return;
+    if (const size_t heads = colorin_heads_exceeded(p->combos_filament.size() + 1); heads > 0) { // Bambu Colorin
+        MessageDialog(this,
+                      wxString::Format(colorin_spanish() ?
+                                           from_u8("La %s tiene %d cabezales y cada uno lleva un filamento. No se pueden agregar más filamentos.") :
+                                           wxString("The %s has %d heads and each one holds one filament. No more filaments can be added."),
+                                       colorin_printer_name(), int(heads)),
+                      "", wxOK | wxICON_WARNING).ShowModal();
+        return;
+    }
     wxColour    new_col        = Plater::get_next_color_for_filament();
     add_custom_filament(new_col);
     // Reveal the just-added filament: it is appended at the end of the physical
@@ -8613,7 +8663,8 @@ void Sidebar::update_mixed_filament_list(bool reload_3d)
 
     const size_t total_filaments = wxGetApp().preset_bundle->filament_presets.size();
     const bool   total_at_limit  = total_filaments >= MAX_FILAMENT_COUNT;
-    const bool   phys_at_limit   = num_physical >= MAX_PHYSICAL_FILAMENT_COUNT || total_at_limit;
+    const size_t heads_limit     = colorin_heads_exceeded(num_physical + 1); // Bambu Colorin
+    const bool   phys_at_limit   = num_physical >= MAX_PHYSICAL_FILAMENT_COUNT || total_at_limit || heads_limit > 0;
     const bool   mixed_at_limit  = mixed_indices.size() >= MAX_MIXED_FILAMENT_COUNT || total_at_limit;
     // Bambu Colorin: mixed filaments come from the Orca FullSpectrum table; Bambu's own mixer stays hidden.
     (void)can_mix; (void)mixed_at_limit;
@@ -8625,7 +8676,7 @@ void Sidebar::update_mixed_filament_list(bool reload_3d)
                                      can_mix ? wxString::Format(_L("Up to %d mixed filaments can be created"), int(MAX_MIXED_FILAMENT_COUNT))
                                              : _L("At least two filaments are required to create a mixed filament"));
     update_add_filament_button_limit(p->m_bpButton_add_filament, phys_at_limit, _L("Add one filament"),
-                                     wxString::Format(_L("Up to %d filaments can be created"), int(MAX_PHYSICAL_FILAMENT_COUNT)));
+                                     wxString::Format(_L("Up to %d filaments can be created"), int(heads_limit > 0 ? heads_limit : MAX_PHYSICAL_FILAMENT_COUNT)));
     p->m_panel_mixed_warning->Show(false);
 
     if (has_mixed) {
@@ -9249,6 +9300,7 @@ void Sidebar::update_broken_mixed_filament_notification()
         append(wxString::Format(_L("Mixed filament %s mixes different nozzle diameters, which is not supported."), diameter_mismatch));
     if (!text.empty())
         append(_L("Please fix the marked mixed filaments in the left filament list."));
+    append(colorin_too_many_filaments(plate)); // Bambu Colorin: has_incompatible_filament() refuses to slice it
 
     const std::string text_u8 = text.empty() ? std::string() : into_u8(text);
     if (text_u8 == p->m_notified_mixed_broken_text)
@@ -9292,6 +9344,8 @@ bool Sidebar::has_incompatible_filament(const PartPlate *plate) const
     std::set<size_t> flagged_1based;
     for (size_t slot : preset_bundle->incompatible_nozzle_diameter_slots)
         flagged_1based.insert(slot + 1);
+    if (!colorin_too_many_filaments(plate).empty()) // Bambu Colorin
+        return true;
     return plate_uses_filament_slots(plater, plate, flagged_1based);
 }
 

@@ -1,3 +1,4 @@
+#include "../ColorinBackup.hpp" // Bambu Colorin
 #include "../libslic3r.h"
 #include "../Exception.hpp"
 #include "../Model.hpp"
@@ -1841,6 +1842,8 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         if (result && m_load_aux && !m_load_restore) {
             save_string_file(model.get_backup_path() + "/origin.txt", filename);
         }
+        if (m_load_restore && result && m_load_model) // Bambu Colorin: the colours are kept beside the backup
+            ColorinBackup::restore(m_backup_path, model);
         if (m_load_restore && !result) // not clear failed backup data for later analyze
             model.set_backup_path("detach");
         return result;
@@ -6891,6 +6894,8 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                 boost::filesystem::remove(filename + ".tmp", ec);
                 return false;
             }
+            if (m_from_backup_save && boost::filesystem::path(filename).filename() == ".3mf") // Bambu Colorin
+                ColorinBackup::store(boost::filesystem::path(filename).parent_path().string(), *store_params.model);
             if (!(store_params.strategy & SaveStrategy::Silence))
                 save_string_file(store_params.model->get_backup_path() + "/origin.txt", filename);
         }
@@ -7305,7 +7310,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
             // Bambu Colorin (Orca FullSpectrum 0.9.18)
             // Bambu Colorin: Bambu's automatic backup runs on the UI thread about once a minute; writing the
             // FullSpectrum image map (hundreds of MB on big OBJs) there froze the program for 10-40 s each time.
-            // It is written only when the user saves the project.
+            // It is written only when the user saves the project; for the backup see ColorinBackup.
             if (config != nullptr && !m_from_backup_save && !_add_fullspectrum_parts_to_archive(archive, model, *config, objects_data)) {
                 BOOST_LOG_TRIVIAL(error) << "_add_fullspectrum_parts_to_archive failed";
                 return false;
@@ -10134,6 +10139,7 @@ private:
                 break;
             case RemoveBackup:
                 if (t.removeAll) {
+                    ColorinBackup::forget(t.path); // Bambu Colorin: it may still be writing there
                     try {
                         boost::filesystem::remove(t.path + "/lock.txt");
                         boost::filesystem::remove_all(t.path);
