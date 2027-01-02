@@ -47,6 +47,12 @@ jobs:
             Write-Output "colorin gui files: $($gsrcs.Count)"
           }
 
+      - name: Own name, program file and settings folder
+        shell: pwsh
+        run: |
+          python colorin-repo/colorin/marca.py bs
+          if ($LASTEXITCODE -ne 0) { throw "marca.py failed" }
+
       - name: Readable log (no encryption, info level)
         shell: pwsh
         run: |
@@ -128,9 +134,9 @@ jobs:
           cmake .. -G "Visual Studio 18 2026" -A X64 -DBBL_RELEASE_TO_PUBLIC=1 -DBBL_INTERNAL_TESTING=0 -DCMAKE_PREFIX_PATH="${{ github.workspace }}\bs\deps\build\BambuStudio_dep\usr\local" -DCMAKE_INSTALL_PREFIX="../install-dir" -DCMAKE_BUILD_TYPE=Release -DWIN10SDK_PATH="$sdk" -DPKG_CONFIG_EXECUTABLE="$pc"
           cmake --build . --target install --config Release -- -m
 
-      - name: Add log launcher
+      - name: Check the program file
         shell: pwsh
-        run: Copy-Item "colorin-repo/colorin/iniciar_con_log.bat" "bs/install-dir/" -Force
+        run: if (-not (Test-Path "bs/install-dir/BambuColorin.exe")) { Get-ChildItem bs/install-dir; throw "BambuColorin.exe missing" }
 
       - name: Pack portable
         shell: cmd

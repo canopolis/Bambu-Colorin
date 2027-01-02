@@ -21,7 +21,10 @@
 #include <sstream>
 #include <mutex>
 #include <map>
+#include "libslic3r/ImageMap/SimplePmCalibration.hpp"
+
 #include <tbb/parallel_for.h>
+#include <tbb/task_arena.h>
 #include <boost/log/trivial.hpp>
 #include "nlohmann/json.hpp"
 #include "libslic3r/Utils.hpp"
@@ -1038,6 +1041,34 @@ static std::pair<unsigned int, double> closest_physical_color_match(
     return closest;
 }
 
+// Bambu Colorin: preparing the solver tries every combination of the filaments, and it only depends on the filaments and the
+// mixing model. It was prepared again for every colour of the model, which froze the import dialog with many filaments.
+static std::string color_match_solver_key(const std::vector<ImageMap::ContinuousColorComponent>& components, ImageMap::ColorMixModel model)
+{
+    std::ostringstream key;
+    key.precision(17);
+    key << int(model) << ";" << ImageMap::simple_pm_calibration_revision();
+    for (const ImageMap::ContinuousColorComponent& component : components)
+        key << ';' << component.color_hex << ',' << component.transmission_distance_mm.value_or(0.) << ',' << component.material_id.value_or(std::string());
+    return key.str();
+}
+
+template<class Solver, class Make>
+static std::shared_ptr<const Solver> shared_color_match_solver(const std::string& key, size_t max_kept, const Make& make)
+{
+    static std::mutex                                           s_mutex;
+    static std::map<std::string, std::shared_ptr<const Solver>> s_solvers;
+    std::lock_guard<std::mutex>                                 lock(s_mutex);
+    if (const auto found = s_solvers.find(key); found != s_solvers.end())
+        return found->second;
+    if (s_solvers.size() >= max_kept)
+        s_solvers.clear();
+    // Isolated: a thread waiting inside must not pick another colour, which would ask for this same lock.
+    std::shared_ptr<const Solver> solver = tbb::this_task_arena::isolate([&make]() { return make(); });
+    s_solvers.emplace(key, solver);
+    return solver;
+}
+
 static MixedColorMatchRecipeResult solve_image_map_color_match_recipe(
     const std::vector<std::string>&    physical_colors,
     const wxColour&                    target_color,
@@ -1061,10 +1092,13 @@ static MixedColorMatchRecipeResult solve_image_map_color_match_recipe(
         components.emplace_back(std::move(component));
     }
 
-    ImageMap::ContinuousColorRecipeSolver solver(std::move(components), 4, color_mix_model);
+    const std::shared_ptr<const ImageMap::ContinuousColorRecipeSolver> solver =
+        shared_color_match_solver<ImageMap::ContinuousColorRecipeSolver>(color_match_solver_key(components, color_mix_model), 3, [&]() {
+            return std::make_shared<const ImageMap::ContinuousColorRecipeSolver>(components, 4, color_mix_model);
+        });
     const RGBA target{float(target_color.Red()) / 255.f, float(target_color.Green()) / 255.f,
                       float(target_color.Blue()) / 255.f, 1.f};
-    const ImageMap::ContinuousColorRecipe recipe = solver.solve(target, min_component_percent);
+    const ImageMap::ContinuousColorRecipe recipe = solver->solve(target, min_component_percent);
     if (!recipe.valid() || recipe.component_indices.size() < 2 || !recipe.predicted_color)
         return result;
 
@@ -1187,10 +1221,13 @@ static MixedColorMatchCreationResult create_adaptive_localized_color_match(
                     component.material_id = context.physical_material_ids[component_id - 1];
                 components.emplace_back(std::move(component));
             }
-            ImageMap::ContinuousColorSolver solver(std::move(components), color_mix_model);
+            const std::shared_ptr<const ImageMap::ContinuousColorSolver> solver =
+                shared_color_match_solver<ImageMap::ContinuousColorSolver>(color_match_solver_key(components, color_mix_model), 128, [&]() {
+                    return std::make_shared<const ImageMap::ContinuousColorSolver>(components, color_mix_model);
+                });
             const RGBA target{float(target_color.Red()) / 255.f, float(target_color.Green()) / 255.f,
                               float(target_color.Blue()) / 255.f, 1.f};
-            if (const std::optional<RGBA> predicted = solver.predict_color(target))
+            if (const std::optional<RGBA> predicted = solver->predict_color(target))
                 existing_color = wxColour(std::clamp(int(std::lround((*predicted)[0] * 255.f)), 0, 255),
                                           std::clamp(int(std::lround((*predicted)[1] * 255.f)), 0, 255),
                                           std::clamp(int(std::lround((*predicted)[2] * 255.f)), 0, 255));

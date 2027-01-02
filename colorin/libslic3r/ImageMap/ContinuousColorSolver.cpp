@@ -634,6 +634,8 @@ ContinuousColorRecipeSolver::ContinuousColorRecipeSolver(std::vector<ContinuousC
 {
     m_impl->components = std::move(components);
     max_components     = std::min({max_components, m_impl->components.size(), continuous_color_solver_max_component_count()});
+    // Bambu Colorin: the combinations are independent, so they are prepared on all cores; their order does not change.
+    std::vector<std::pair<size_t, std::vector<ContinuousColorComponent>>> pending;
     for (size_t subset_size = 1; subset_size <= max_components; ++subset_size) {
         std::vector<size_t> selection;
         std::function<void(size_t)> enumerate = [&](size_t begin) {
@@ -648,9 +650,7 @@ ContinuousColorRecipeSolver::ContinuousColorRecipeSolver(std::vector<ContinuousC
                     selected_components.reserve(selection.size());
                     for (const size_t index : selection)
                         selected_components.emplace_back(m_impl->components[index]);
-                    subset.solver = std::make_unique<ContinuousColorSolver>(std::move(selected_components), color_mix_model);
-                    if (!subset.solver->valid())
-                        return;
+                    pending.emplace_back(m_impl->subsets.size(), std::move(selected_components));
                 }
                 m_impl->subsets.emplace_back(std::move(subset));
                 return;
@@ -664,6 +664,12 @@ ContinuousColorRecipeSolver::ContinuousColorRecipeSolver(std::vector<ContinuousC
         };
         enumerate(0);
     }
+    tbb::parallel_for(size_t(0), pending.size(), [&](size_t index) {
+        m_impl->subsets[pending[index].first].solver = std::make_unique<ContinuousColorSolver>(std::move(pending[index].second), color_mix_model);
+    });
+    m_impl->subsets.erase(std::remove_if(m_impl->subsets.begin(), m_impl->subsets.end(),
+                                         [](const Impl::Subset& subset) { return !subset.single_color && !subset.solver->valid(); }),
+                          m_impl->subsets.end());
 }
 
 ContinuousColorRecipeSolver::~ContinuousColorRecipeSolver()                                              = default;
