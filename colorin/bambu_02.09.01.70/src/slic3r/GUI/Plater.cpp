@@ -7033,7 +7033,7 @@ static wxString colorin_printer_name()
 // The plate needs more filaments than the printer has heads.
 static wxString colorin_too_many_filaments(const PartPlate *plate)
 {
-    if (plate == nullptr || wxGetApp().plater() == nullptr || wxGetApp().plater()->only_gcode_mode() || !plate->has_printable_instances())
+    if (plate == nullptr || wxGetApp().plater() == nullptr || wxGetApp().plater()->only_gcode_mode() || !const_cast<PartPlate *>(plate)->has_printable_instances())
         return {};
     const size_t used  = plate->get_extruders(true).size();
     const size_t heads = colorin_heads_exceeded(used);
