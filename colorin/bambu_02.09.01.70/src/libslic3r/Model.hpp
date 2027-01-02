@@ -1445,6 +1445,13 @@ private:
 				this->calculate_convex_hull();
 		} else
 			m_convex_hull.reset();
+        // Bambu Colorin: undo / redo of an import, a deletion, a cut... creates the volume again: with its colours.
+        bool has_image_map = false;
+        ar(has_image_map);
+        if (has_image_map)
+            ar(m_image_map_data);
+        else
+            m_image_map_data.reset();
         if (mesh_changed && object)
             Slic3r::save_object_mesh(*object);
 	}
@@ -1459,6 +1466,10 @@ private:
         cereal::save(ar, emboss_shape);
 		if (has_convex_hull)
 			cereal::save_optional(ar, m_convex_hull);
+        bool has_image_map = this->has_image_map_data();
+        ar(has_image_map);
+        if (has_image_map)
+            ar(m_image_map_data);
 	}
 };
 

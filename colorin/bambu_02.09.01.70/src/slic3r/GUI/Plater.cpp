@@ -103,6 +103,7 @@
 #include "libslic3r/ObjColorUtils.hpp"
 // Bambu Colorin (Orca FullSpectrum 0.9.18)
 #include "libslic3r/ColorinObjImport.hpp"
+#include "libslic3r/ImageMap/Reproject.hpp"
 #include "libslic3r/Format/ColorinAssimp.hpp"
 #include "ColorinSidebarMixed.hpp"
 #include "ObjColorDialog.hpp"
@@ -16272,6 +16273,14 @@ void Plater::priv::update_sla_scene()
     this->update_restart_background_process(true, true);
 }
 
+// Bambu Colorin: a model read again from disk, or replaced by another file, takes the colours the old one had.
+static void colorin_keep_image(const ModelVolume &old_volume, ModelVolume &new_volume)
+{
+    if (old_volume.has_image_map_data() && !new_volume.has_image_map_data())
+        new_volume.assign_image_map_data(ImageMap::reproject({{old_volume.mesh_shared_ptr(), old_volume.image_map_data(),
+                                                               new_volume.get_matrix().inverse() * old_volume.get_matrix()}}, new_volume.mesh()));
+}
+
 bool Plater::priv::replace_volume_with_stl(int object_idx, int volume_idx, const fs::path& new_path, const std::string& snapshot)
 {
     const std::string path = new_path.string();
@@ -16366,6 +16375,7 @@ bool Plater::priv::replace_volume_with_stl(int object_idx, int volume_idx, const
     new_volume->fuzzy_skin_facets.assign(old_volume->fuzzy_skin_facets);
     new_volume->seam_facets.assign(old_volume->seam_facets);
     new_volume->mmu_segmentation_facets.assign(old_volume->mmu_segmentation_facets);
+    colorin_keep_image(*old_volume, *new_volume);
     std::swap(old_model_object->volumes[volume_idx], old_model_object->volumes.back());
     old_model_object->delete_volume(old_model_object->volumes.size() - 1);
     if (!sinking)
@@ -16766,6 +16776,7 @@ void Plater::priv::reload_from_disk()
                     new_volume->convert_from_imperial_units();
                 else if (old_volume->source.is_converted_from_meters)
                     new_volume->convert_from_meters();
+                colorin_keep_image(*old_volume, *new_volume);
                 std::swap(old_model_object->volumes[vol_idx], old_model_object->volumes.back());
                 old_model_object->delete_volume(old_model_object->volumes.size() - 1);
                 if (!sinking) old_model_object->ensure_on_bed();
