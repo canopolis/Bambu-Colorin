@@ -129,4 +129,7 @@ edit('src/slic3r/GUI/GUI_App.cpp', [
     ('                    "BambuStudio", wxICON_QUESTION | wxYES_NO);', '                    ' + WIDE + ', wxICON_QUESTION | wxYES_NO);', 1),
     # El aviso automatico de version nueva ofreceria instalar el Bambu Studio oficial, sin Colorin.
     ('            this->check_new_version();', '            // this->check_new_version();', 1)])
+# --- Cuadro de resultados: el gasto separado (piezas, purga y torre) sale abierto siempre, sin pulsar "Details" ---
+edit('src/slic3r/GUI/GCodeRenderer/BaseRenderer.hpp', [('bool m_color_print_detail{ false };', 'bool m_color_print_detail{ true };', 1)])
+
 print('marca.py: listo')
