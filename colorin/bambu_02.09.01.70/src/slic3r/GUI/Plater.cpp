@@ -25273,6 +25273,10 @@ bool Plater::try_sync_preset_with_connected_printer(int& nozzle_diameter)
 }
 
 // BBS: FIXME, missing resotre logic
+// Bambu Colorin: the project file which was opened or saved here. A model names the project after itself and its folder, so the first
+// save went silently to <model>.3mf and could replace an older project with that name.
+static wxString s_colorin_project_file;
+
 int Plater::load_project(wxString const &filename2,
     wxString const& originfile)
 {
@@ -25387,6 +25391,7 @@ int Plater::load_project(wxString const &filename2,
     } else if (!res.empty() && (load_restore || !(strategy & LoadStrategy::Silence))) {
         BOOST_LOG_TRIVIAL(info) << "call set_project_filename: " << (load_restore ? originfile : filename);
         p->set_project_filename(load_restore ? originfile : filename);
+        s_colorin_project_file = get_project_filename(".3mf");
         if (load_restore && originfile.IsEmpty()) {
         p->set_project_name(_L("Untitled"));
         }
@@ -25458,7 +25463,7 @@ int Plater::save_project(bool saveAs)
     //if (up_to_date(false, false)) // should we always save
     //    return;
     auto filename = get_project_filename(".3mf");
-    if (!saveAs && filename.IsEmpty())
+    if (!saveAs && (filename.IsEmpty() || filename != s_colorin_project_file))
         saveAs = true;
     if (saveAs)
         filename = p->get_export_file(FT_3MF);
@@ -25488,6 +25493,7 @@ int Plater::save_project(bool saveAs)
     Slic3r::remove_backup(model(), false);
 
     p->set_project_filename(filename);
+    s_colorin_project_file = get_project_filename(".3mf");
     BOOST_LOG_TRIVIAL(trace) << "call set_project_filename: " << filename;
 
     up_to_date(true, false);
