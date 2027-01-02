@@ -10805,6 +10805,7 @@ public:
     using LoadProgressCallback = std::function<bool(int, const wxString&)>;
     std::vector<size_t> load_files(const std::vector<fs::path>& input_files, LoadStrategy strategy, bool ask_multi = false);
     void colorin_clear_towers(const std::vector<size_t>& obj_idxs);
+    void colorin_clear_towers(); // every object: after moving, turning or scaling one it may reach the tower
     void colorin_settle_imported(const std::vector<size_t>& obj_idxs);
     std::vector<size_t> load_model_objects(const ModelObjectPtrs& model_objects, bool allow_negative_z = false,
                                            bool split_object = false, LoadProgressCallback progress_callback = {});
@@ -11569,10 +11570,10 @@ Plater::priv::priv(Plater *q, MainFrame *main_frame)
         view3D_canvas->Bind(EVT_GLCANVAS_QUESTION_MARK, [](SimpleEvent&) { wxGetApp().keyboard_shortcuts(); });
         view3D_canvas->Bind(EVT_GLCANVAS_INCREASE_INSTANCES, [this](Event<int>& evt)
             { if (evt.data == 1) this->q->increase_instances(); else if (this->can_decrease_instances()) this->q->decrease_instances(); });
-        view3D_canvas->Bind(EVT_GLCANVAS_INSTANCE_MOVED, [this](SimpleEvent&) { update(); });
+        view3D_canvas->Bind(EVT_GLCANVAS_INSTANCE_MOVED, [this](SimpleEvent&) { update(); colorin_clear_towers(); });
         view3D_canvas->Bind(EVT_GLCANVAS_FORCE_UPDATE, [this](SimpleEvent&) { update(); });
-        view3D_canvas->Bind(EVT_GLCANVAS_INSTANCE_ROTATED, [this](SimpleEvent&) { update(); });
-        view3D_canvas->Bind(EVT_GLCANVAS_INSTANCE_SCALED, [this](SimpleEvent&) { update(); });
+        view3D_canvas->Bind(EVT_GLCANVAS_INSTANCE_ROTATED, [this](SimpleEvent&) { update(); colorin_clear_towers(); });
+        view3D_canvas->Bind(EVT_GLCANVAS_INSTANCE_SCALED, [this](SimpleEvent&) { update(); colorin_clear_towers(); });
         // BBS
         //view3D_canvas->Bind(EVT_GLCANVAS_ENABLE_ACTION_BUTTONS, [this](Event<bool>& evt) { this->sidebar->enable_buttons(evt.data); });
         view3D_canvas->Bind(EVT_GLCANVAS_ENABLE_ACTION_BUTTONS, [this](Event<bool>& evt) { on_slice_button_status(evt.data); });
@@ -13301,21 +13302,32 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
                 }else if (boost::algorithm::iends_with(path.string(), ".obj") || colorin_is_assimp_color_mesh_file(path.string())) {
                     // Bambu Colorin: importacion de OBJ (y GLB/GLTF/FBX) con color, igual que Snapmaker Orca FullSpectrum 0.9.18.
                     bool colorin_cancel = false;
-                    auto colorin_obj_color_fn = [&path](std::vector<RGBA>& input_colors, bool is_single_color, std::vector<unsigned char>& filament_ids,
+                    // Cancel in the colour window means cancel: Orca went on and left the model on the bed without colour. The mixes
+                    // which the window may have added go away with it.
+                    bool                       colorin_dialog_cancel = false;
+                    const MixedFilamentManager colorin_mixes_before  = wxGetApp().preset_bundle->mixed_filaments;
+                    auto colorin_obj_color_fn = [&path, &colorin_dialog_cancel](std::vector<RGBA>& input_colors, bool is_single_color, std::vector<unsigned char>& filament_ids,
                                                         unsigned char& first_extruder_id, ObjColorImportContext& import_context) {
                         const std::vector<std::string> extruder_colours = wxGetApp().plater()->get_extruder_colors_from_plater_config();
                         const std::string obj_basename = wxFileName(wxString::FromUTF8(path.string())).GetFullName().ToStdString();
                         ObjColorDialog color_dlg(nullptr, input_colors, is_single_color, import_context, extruder_colours, filament_ids,
                                                  first_extruder_id, obj_basename);
-                        if (color_dlg.ShowModal() != wxID_OK)
+                        if (color_dlg.ShowModal() != wxID_OK) {
                             filament_ids.clear();
+                            colorin_dialog_cancel = true;
+                        }
                     };
                     auto colorin_progress_fn = [&dlg, real_filename](ObjImageMapProgressStage, size_t current, size_t total) {
                         const int pct = total > 0 ? int(std::clamp(99.0 * double(current) / double(total), 0.0, 99.0)) : 0;
                         return dlg.Update(pct, wxString::Format(_L("Loading file: %s"), from_path(real_filename)));
                     };
                     model = colorin_read_obj_with_color(path.string(), colorin_obj_color_fn, colorin_progress_fn, colorin_cancel);
-                    if (colorin_cancel) {
+                    if (colorin_dialog_cancel) {
+                        wxGetApp().preset_bundle->mixed_filaments = colorin_mixes_before;
+                        wxGetApp().preset_bundle->sync_mixed_filament_definitions_to_project_config();
+                        colorin_mixed_sidebar_refresh();
+                    }
+                    if (colorin_cancel || colorin_dialog_cancel) {
                         is_user_cancel = true;
                         throw Slic3r::RuntimeError("Bambu Colorin: import cancelled");
                     }
@@ -14114,6 +14126,13 @@ void Plater::priv::colorin_clear_towers(const std::vector<size_t>& obj_idxs)
     }
     if (moved)
         update();
+}
+
+void Plater::priv::colorin_clear_towers()
+{
+    std::vector<size_t> all(model.objects.size());
+    std::iota(all.begin(), all.end(), size_t(0));
+    colorin_clear_towers(all);
 }
 
 // Bambu Colorin: Bambu only checks that the middle of an imported object falls on a free point, so it could land on top of
